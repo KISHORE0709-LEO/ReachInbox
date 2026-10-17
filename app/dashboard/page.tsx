@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useMemo, useState, useEffect } from 'react'
+import React, { useMemo, useState, useEffect, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { Inbox, Menu } from 'lucide-react'
 import { useAuth } from '@/lib/auth-context'
@@ -14,35 +14,33 @@ import { ComposeModal } from '@/components/dashboard/compose-modal'
 import { EmailDetailModal } from '@/components/dashboard/email-detail-modal'
 import { EmailItem, SectionType, BackendStatus } from '@/components/dashboard/types'
 
-const initialEmails: EmailItem[] = [
-  {
-    id: 'email-1',
-    recipient: 'maya@northstar.co',
-    subject: 'A quick idea for Northstar',
-    preview: 'Thought your team might find this useful. We recently helped a similar team double conversion…',
-    body: 'Hi Maya,\n\nThought your team at Northstar might find this useful. We recently helped a similar team double their outreach conversion rate with automated pacing.\n\nWould you be open to a 10-minute chat this Thursday?\n\nBest,\nReachInbox Team',
-    time: 'Today, 2:30 PM',
-    status: 'Scheduled',
-  },
-  {
-    id: 'email-2',
-    recipient: 'sam@linework.studio',
-    subject: 'Following up on our conversation',
-    preview: 'Sharing the details we discussed regarding automated email sequences, pacing, and inbox safety…',
-    body: 'Hi Sam,\n\nSharing the details we discussed regarding automated email sequences, pacing, and inbox safety.\n\nLet me know if you have any questions!\n\nBest,\nReachInbox Team',
-    time: 'Today, 11:10 AM',
-    status: 'Sent',
-  },
-  {
-    id: 'email-3',
-    recipient: 'alex@hypergrowth.tech',
-    subject: 'Scaling your sales pipeline safely',
-    preview: 'Saw your recent post on outreach automation challenges. ReachInbox handles custom delays natively…',
-    body: 'Hi Alex,\n\nSaw your recent post on outreach automation challenges. ReachInbox handles custom delays and warm-up pacing natively to prevent deliverability dips.\n\nWould love your feedback on the approach.\n\nCheers,\nReachInbox Team',
-    time: 'Tomorrow, 9:15 AM',
-    status: 'Scheduled',
-  },
-]
+// ─── Status mapping from backend → frontend ───────────────────────────────
+function mapBackendStatus(s: string): 'Scheduled' | 'Sent' | 'Failed' {
+  if (s === 'completed' || s === 'sent') return 'Sent'
+  if (s === 'failed') return 'Failed'
+  return 'Scheduled'
+}
+
+function backendCampaignToEmailItem(c: any): EmailItem {
+  return {
+    id: c.id,
+    recipient: c.sender_email || 'campaign@reachinbox.ai',
+    subject: c.subject,
+    preview: c.body ? c.body.slice(0, 120) : 'No preview',
+    body: c.body,
+    time: c.scheduled_at
+      ? new Date(c.scheduled_at).toLocaleString([], {
+          month: 'short', day: 'numeric',
+          hour: '2-digit', minute: '2-digit',
+        })
+      : 'Pending',
+    status: mapBackendStatus(c.status),
+    recipientsCount: c.total_recipients || 0,
+    delay: c.delay_seconds,
+    limit: c.hourly_limit,
+    createdAt: c.created_at,
+  }
+}
 
 export default function DashboardPage() {
   return (
@@ -61,175 +59,130 @@ function DashboardContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [selectedEmail, setSelectedEmail] = useState<EmailItem | null>(null)
   const [query, setQuery] = useState('')
-  const [emails, setEmails] = useState<EmailItem[]>(initialEmails)
+  const [emails, setEmails] = useState<EmailItem[]>([])
+  const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [backendOnline, setBackendOnline] = useState(false)
 
   // Backend verification state
-  const [backendStatus, setBackendStatus] = useState<BackendStatus>({
-    verified: false,
-  })
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>({ verified: false })
 
-  // Verify Firebase ID token with backend on mount & fetch campaigns
-  useEffect(() => {
-    let isMounted = true
+  // ─── Fetch campaigns from backend ─────────────────────────────────────
+  const loadCampaigns = useCallback(async (showRefresh = false) => {
+    if (!user) return
+    if (showRefresh) setIsRefreshing(true)
 
-    async function loadBackendData() {
-      if (!user) return
-      try {
-        // Verify user token
-        const resMe = await fetchWithAuth('/api/me', { method: 'GET' }, user)
-        if (isMounted && resMe.ok && resMe.data) {
-          setBackendStatus({
-            verified: true,
-            source: resMe.source,
-            uid: resMe.data.user?.uid || user.uid,
-            message: 'Token verified by Firebase Admin SDK',
-          })
-        }
-
-        // Fetch any existing campaigns from backend
-        const resCampaigns = await fetchWithAuth('/api/campaigns', { method: 'GET' }, user)
-        if (isMounted && resCampaigns.ok && Array.isArray(resCampaigns.data?.campaigns)) {
-          const backendCampaigns: EmailItem[] = resCampaigns.data.campaigns.map((c: any) => ({
-            id: c.id,
-            recipient: c.subject.includes('@') ? c.subject : 'team@prospect.co',
-            subject: c.subject,
-            preview: c.preview || 'Outreach campaign',
-            time: c.scheduledAt || 'Today',
-            status: c.status || 'Scheduled',
-          }))
-
-          if (backendCampaigns.length > 0) {
-            setEmails((prev) => {
-              const existingIds = new Set(prev.map((e) => e.id))
-              const newUnique = backendCampaigns.filter((b) => !existingIds.has(b.id))
-              return [...newUnique, ...prev]
-            })
-          }
-        }
-      } catch (err) {
-        console.warn('Backend verification or data fetch note:', err)
+    try {
+      const res = await fetchWithAuth('/api/campaigns?limit=50', { method: 'GET' }, user)
+      if (res.ok && Array.isArray(res.data?.campaigns)) {
+        const mapped = res.data.campaigns.map(backendCampaignToEmailItem)
+        setEmails(mapped)
+        setBackendOnline(true)
+      } else if (res.status === 503 || res.data?.error === 'Backend unreachable') {
+        setBackendOnline(false)
       }
-    }
-
-    loadBackendData()
-    return () => {
-      isMounted = false
+    } catch {
+      setBackendOnline(false)
+    } finally {
+      setIsLoading(false)
+      if (showRefresh) setTimeout(() => setIsRefreshing(false), 500)
     }
   }, [user])
 
-  // Refresh handler
-  const handleRefresh = async () => {
-    setIsRefreshing(true)
-    if (user) {
+  // ─── Verify token and load on mount ───────────────────────────────────
+  useEffect(() => {
+    if (!user) return
+    let mounted = true
+
+    async function init() {
       try {
-        const res = await fetchWithAuth('/api/campaigns', { method: 'GET' }, user)
-        if (res.ok && Array.isArray(res.data?.campaigns)) {
-          const backendCampaigns: EmailItem[] = res.data.campaigns.map((c: any) => ({
-            id: c.id,
-            recipient: 'campaign@reachinbox.ai',
-            subject: c.subject,
-            preview: c.preview,
-            time: c.scheduledAt,
-            status: c.status,
-          }))
-          setEmails((prev) => {
-            const existingIds = new Set(prev.map((e) => e.id))
-            const newOnes = backendCampaigns.filter((b) => !existingIds.has(b.id))
-            return [...newOnes, ...prev]
+        const resMe = await fetchWithAuth('/api/me', { method: 'GET' }, user)
+        if (mounted && resMe.ok && resMe.data) {
+          setBackendStatus({
+            verified: true,
+            source: resMe.source,
+            uid: resMe.data.uid || user!.uid,
+            message: 'Token verified',
           })
+          setBackendOnline(true)
         }
-      } catch (err) {
-        console.error('Refresh failed:', err)
+      } catch {
+        // backend offline; still show UI
       }
+      if (mounted) await loadCampaigns()
     }
-    setTimeout(() => setIsRefreshing(false), 500)
-  }
 
-  // Filtered emails based on search query and active section
-  const filteredEmails = useMemo(() => {
-    return emails.filter((email) => {
-      const matchesQuery =
-        !query.trim() ||
-        `${email.recipient} ${email.subject} ${email.preview} ${email.body || ''}`
-          .toLowerCase()
-          .includes(query.toLowerCase())
+    init()
+    return () => { mounted = false }
+  }, [user, loadCampaigns])
 
-      if (!matchesQuery) return false
-
-      if (section === 'Search') return true
-      if (section === 'Scheduled' || section === 'Sent' || section === 'Failed') {
-        return email.status === section
-      }
-      return true
-    })
-  }, [emails, query, section])
-
-  // Counts for sidebar badges
-  const counts = useMemo(
-    () => ({
-      scheduled: emails.filter((e) => e.status === 'Scheduled').length,
-      sent: emails.filter((e) => e.status === 'Sent').length,
-      failed: emails.filter((e) => e.status === 'Failed').length,
-    }),
-    [emails]
-  )
-
-  // Scheduling new campaign
-  const handleScheduleCampaign = async ({
-    subject,
-    body,
-    recipients,
-    scheduledAt,
-    delay,
-    limit,
-  }: {
+  // ─── Schedule campaign ─────────────────────────────────────────────────
+  const handleScheduleCampaign = useCallback(async (data: {
     subject: string
     body: string
     recipients: string[]
     scheduledAt: string
     delay: number
     limit: number
+    senderName?: string
+    senderEmail?: string
+    csvFile?: File | null
   }) => {
-    const newItems: EmailItem[] = recipients.map((recipient, idx) => ({
-      id: `camp_${Date.now()}_${idx}`,
-      recipient,
-      subject,
-      preview: body.slice(0, 80),
-      body,
-      time: scheduledAt,
-      status: 'Scheduled',
-      delay,
-      limit,
-    }))
+    if (!user) throw new Error('Not authenticated')
 
-    setEmails((current) => [...newItems, ...current])
-    setSection('Scheduled')
+    let res
+    if (data.csvFile) {
+      // Multipart upload
+      const form = new FormData()
+      form.append('file', data.csvFile)
+      form.append('subject', data.subject)
+      form.append('body', data.body)
+      form.append('scheduled_at', new Date(data.scheduledAt).toISOString())
+      form.append('delay_seconds', String(data.delay))
+      form.append('hourly_limit', String(data.limit))
+      if (data.senderName) form.append('sender_name', data.senderName)
+      if (data.senderEmail) form.append('sender_email', data.senderEmail)
 
-    // Persist with backend using Firebase ID Token
-    if (user) {
-      try {
-        await fetchWithAuth(
-          '/api/campaigns',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              subject,
-              body,
-              recipients,
-              scheduledAt,
-              delay,
-              limit,
-            }),
-          },
-          user
-        )
-      } catch (err) {
-        console.warn('Backend campaign creation note:', err)
-      }
+      const token = await user.getIdToken()
+      const raw = await fetch(`${process.env.NEXT_PUBLIC_EXPRESS_API_URL || 'http://localhost:5000'}/api/campaigns/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      })
+      const json = await raw.json().catch(() => null)
+      res = { ok: raw.ok, status: raw.status, data: json, source: 'express' as const }
+    } else {
+      res = await fetchWithAuth('/api/campaigns', {
+        method: 'POST',
+        body: JSON.stringify({
+          subject: data.subject,
+          body: data.body,
+          recipients: data.recipients,
+          scheduled_at: data.scheduledAt ? new Date(data.scheduledAt).toISOString() : new Date().toISOString(),
+          delay_seconds: data.delay,
+          hourly_limit: data.limit,
+          sender_name: data.senderName,
+          sender_email: data.senderEmail,
+        }),
+      }, user)
     }
-  }
 
+    if (!res.ok) {
+      const errMsg = res.data?.error || res.data?.detail || 'Campaign creation failed'
+      throw new Error(errMsg)
+    }
+
+    // Optimistic add + refresh
+    if (res.data?.campaign) {
+      const newItem = backendCampaignToEmailItem(res.data.campaign)
+      setEmails(prev => [newItem, ...prev])
+    }
+    setSection('Scheduled')
+    // Reload after short delay to get accurate status from DB
+    setTimeout(() => loadCampaigns(), 1500)
+  }, [user, loadCampaigns])
+
+  // ─── Logout ────────────────────────────────────────────────────────────
   const handleLogout = async () => {
     try {
       await logout()
@@ -239,9 +192,34 @@ function DashboardContent() {
     }
   }
 
+  // ─── Filtered emails ───────────────────────────────────────────────────
+  const filteredEmails = useMemo(() => {
+    return emails.filter(email => {
+      const matchesQuery =
+        !query.trim() ||
+        `${email.recipient} ${email.subject} ${email.preview} ${email.body || ''}`
+          .toLowerCase()
+          .includes(query.toLowerCase())
+
+      if (!matchesQuery) return false
+      if (section === 'Search') return true
+      if (section === 'Scheduled' || section === 'Sent' || section === 'Failed') {
+        return email.status === section
+      }
+      return true
+    })
+  }, [emails, query, section])
+
+  // ─── Sidebar counts ────────────────────────────────────────────────────
+  const counts = useMemo(() => ({
+    scheduled: emails.filter(e => e.status === 'Scheduled').length,
+    sent: emails.filter(e => e.status === 'Sent').length,
+    failed: emails.filter(e => e.status === 'Failed').length,
+  }), [emails])
+
   return (
     <div className="min-h-screen bg-[#f8faf8] text-[#12332a]">
-      {/* Mobile-only compact bar (replaces top header on small devices) */}
+      {/* Mobile compact bar */}
       <div className="flex h-13 items-center justify-between border-b border-[#e2ebe5] bg-white px-4 lg:hidden">
         <div className="flex items-center gap-2">
           <span className="flex size-7 items-center justify-center rounded-lg bg-[#164b38] text-white">
@@ -259,17 +237,13 @@ function DashboardContent() {
         </button>
       </div>
 
-      {/* Unified Workspace Layout (No top horizontal header!) */}
       <div className="flex w-full min-h-screen">
-        {/* 1. Left Sidebar with Branding, Profile, Compose & Navigation */}
+        {/* Sidebar */}
         <Sidebar
           section={section}
-          onSelectSection={(newSec) => {
+          onSelectSection={newSec => {
             setSection(newSec)
-            // If switching away from Search, clear the filter query
-            if (section === 'Search' && newSec !== 'Search') {
-              setQuery('')
-            }
+            if (section === 'Search' && newSec !== 'Search') setQuery('')
           }}
           onComposeClick={() => setComposeOpen(true)}
           onLogout={handleLogout}
@@ -279,11 +253,11 @@ function DashboardContent() {
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
 
-        {/* 2. Main Workspace Content Area (begins directly with its own title) */}
+        {/* Main content */}
         <main className="flex-1 overflow-x-hidden p-5 sm:p-7 lg:p-9">
           <div className="mx-auto max-w-6xl">
             {section === 'Queue monitor' ? (
-              <QueueMonitor emails={emails} onComposeClick={() => setComposeOpen(true)} />
+              <QueueMonitor onComposeClick={() => setComposeOpen(true)} />
             ) : section === 'Settings' ? (
               <SettingsView
                 user={user}
@@ -296,8 +270,10 @@ function DashboardContent() {
                 emails={filteredEmails}
                 onSelectEmail={setSelectedEmail}
                 onComposeClick={() => setComposeOpen(true)}
-                onRefresh={handleRefresh}
+                onRefresh={() => loadCampaigns(true)}
                 isRefreshing={isRefreshing}
+                isLoading={isLoading}
+                backendOnline={backendOnline}
                 query={query}
                 onQueryChange={setQuery}
               />
@@ -306,14 +282,14 @@ function DashboardContent() {
         </main>
       </div>
 
-      {/* Compose Campaign Modal */}
+      {/* Compose Modal */}
       <ComposeModal
         isOpen={composeOpen}
         onClose={() => setComposeOpen(false)}
         onSchedule={handleScheduleCampaign}
       />
 
-      {/* Email Detail Inspection Modal */}
+      {/* Email Detail Modal */}
       <EmailDetailModal
         email={selectedEmail}
         onClose={() => setSelectedEmail(null)}

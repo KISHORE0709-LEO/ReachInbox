@@ -3,17 +3,16 @@
 import React, { useState } from 'react'
 import {
   Clock3,
-  Send,
-  XCircle,
   RotateCw,
   Plus,
-  Mail,
   ChevronRight,
   Sparkles,
   CheckCircle2,
   FileText,
   Search,
   X,
+  WifiOff,
+  Mail,
 } from 'lucide-react'
 import { EmailItem, SectionType } from './types'
 
@@ -24,6 +23,8 @@ interface EmailListProps {
   onComposeClick: () => void
   onRefresh: () => void
   isRefreshing?: boolean
+  isLoading?: boolean
+  backendOnline?: boolean
   query: string
   onQueryChange: (query: string) => void
 }
@@ -35,6 +36,8 @@ export function EmailList({
   onComposeClick,
   onRefresh,
   isRefreshing = false,
+  isLoading = false,
+  backendOnline = true,
   query,
   onQueryChange,
 }: EmailListProps) {
@@ -126,22 +129,12 @@ export function EmailList({
           <button
             type="button"
             onClick={onRefresh}
-            disabled={isRefreshing}
+            disabled={isRefreshing || isLoading}
             className="flex h-8 items-center gap-1.5 rounded-lg border border-[#e2ebe5] bg-white px-2.5 text-xs font-medium text-[#476356] transition hover:bg-[#f4f8f5] hover:text-[#164b38] disabled:opacity-50"
             title="Refresh campaigns"
           >
-            <RotateCw className={`size-3.5 ${isRefreshing ? 'animate-spin text-[#164b38]' : ''}`} />
+            <RotateCw className={`size-3.5 ${isRefreshing || isLoading ? 'animate-spin text-[#164b38]' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
-          </button>
-
-          {/* New Campaign button */}
-          <button
-            type="button"
-            onClick={onComposeClick}
-            className="flex h-8 items-center gap-1.5 rounded-lg bg-[#164b38] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#1f5e47] active:scale-[0.98]"
-          >
-            <Plus className="size-3.5" />
-            <span>New Campaign</span>
           </button>
         </div>
       </div>
@@ -181,56 +174,42 @@ export function EmailList({
         </div>
       )}
 
-      {/* 3. Compact Summary Cards (on outreach views) */}
+      {/* 3. Backend offline warning */}
+      {!backendOnline && !isLoading && (
+        <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <WifiOff className="size-4 text-amber-500 shrink-0" />
+          <div>
+            <p className="text-xs font-semibold text-amber-800">Backend offline</p>
+            <p className="text-[11px] text-amber-700">
+              Run <code className="bg-amber-100 px-1 rounded">pnpm run backend</code> in a separate terminal to load live campaign data.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Compact Summary Cards */}
       {!isSearchPage && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
-            <div className="flex items-center justify-between text-[#5c7a6e]">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
-                Queued
-              </span>
-              <Clock3 className="size-3.5 text-[#9a6a1a]" />
+          {[
+            { label: 'Queued', value: isLoading ? '…' : String(totalScheduled), note: 'Pending dispatch', icon: <Clock3 className="size-3.5 text-[#9a6a1a]" /> },
+            { label: 'Delivered', value: isLoading ? '…' : String(totalSent), note: 'Sent successfully', icon: <CheckCircle2 className="size-3.5 text-[#2e7d5b]" /> },
+            { label: 'Failed', value: isLoading ? '…' : String(totalFailed), note: 'Need attention', icon: <span className={`size-2 rounded-full ${totalFailed > 0 ? 'bg-red-500' : 'bg-[#dbe9df]'}`} /> },
+            {
+              label: 'Delivery Rate',
+              value: isLoading ? '…' : (totalSent + totalFailed === 0 ? '—' : `${Math.round((totalSent / (totalSent + totalFailed)) * 100)}%`),
+              note: backendOnline ? 'From live data' : 'Backend offline',
+              icon: <Sparkles className="size-3.5 text-[#164b38]" />,
+            },
+          ].map(card => (
+            <div key={card.label} className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">{card.label}</span>
+                {card.icon}
+              </div>
+              <p className="mt-1 text-xl font-semibold text-[#12332a]">{card.value}</p>
+              <p className="mt-0.5 text-[11px] text-[#708a7f]">{card.note}</p>
             </div>
-            <p className="mt-1 text-xl font-semibold text-[#12332a]">{totalScheduled}</p>
-            <p className="mt-0.5 text-[11px] text-[#708a7f]">Pending dispatch</p>
-          </div>
-
-          <div className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
-            <div className="flex items-center justify-between text-[#5c7a6e]">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
-                Delivered
-              </span>
-              <CheckCircle2 className="size-3.5 text-[#2e7d5b]" />
-            </div>
-            <p className="mt-1 text-xl font-semibold text-[#12332a]">{totalSent}</p>
-            <p className="mt-0.5 text-[11px] text-[#708a7f]">Sent successfully</p>
-          </div>
-
-          <div className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
-            <div className="flex items-center justify-between text-[#5c7a6e]">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
-                Send Pacing
-              </span>
-              <Sparkles className="size-3.5 text-[#164b38]" />
-            </div>
-            <p className="mt-1 text-xl font-semibold text-[#12332a]">30s delay</p>
-            <p className="mt-0.5 text-[11px] text-[#708a7f]">Max 40 emails / hr</p>
-          </div>
-
-          <div className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
-            <div className="flex items-center justify-between text-[#5c7a6e]">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
-                Delivery Health
-              </span>
-              <span className="size-2 rounded-full bg-[#2e7d5b]" />
-            </div>
-            <p className="mt-1 text-xl font-semibold text-[#2e7d5b]">
-              {totalFailed === 0
-                ? '100%'
-                : `${Math.round((totalSent / (totalSent + totalFailed)) * 100)}%`}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#708a7f]">Backend queue synced</p>
-          </div>
+          ))}
         </div>
       )}
 
@@ -275,8 +254,24 @@ export function EmailList({
         )}
       </div>
 
-      {/* 5. Clean Table / Aligned Rows */}
-      {displayedEmails.length > 0 ? (
+      {/* 5. Loading Skeleton */}
+      {isLoading && (
+        <div className="w-full overflow-hidden rounded-xl border border-[#e2ebe5] bg-white shadow-2xs">
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="flex items-center gap-4 border-b border-[#edf3ee] p-3.5 last:border-b-0 animate-pulse">
+              <div className="size-7 rounded-full bg-[#edf3ee] shrink-0" />
+              <div className="flex-1 space-y-1.5">
+                <div className="h-3 w-1/3 rounded bg-[#edf3ee]" />
+                <div className="h-2.5 w-2/3 rounded bg-[#edf3ee]" />
+              </div>
+              <div className="h-5 w-16 rounded-full bg-[#edf3ee]" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 6. Clean Table / Aligned Rows */}
+      {!isLoading && displayedEmails.length > 0 ? (
         <div className="w-full overflow-hidden rounded-xl border border-[#e2ebe5] bg-white shadow-2xs">
           {/* Desktop Table Header */}
           <div className="hidden border-b border-[#edf3ee] bg-[#f8faf8] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#708a7f] md:grid md:grid-cols-[1.2fr_2fr_1.1fr_0.9fr_40px] md:items-center md:gap-4">
@@ -355,32 +350,36 @@ export function EmailList({
             })}
           </div>
         </div>
-      ) : (
+      ) : !isLoading ? (
         /* Empty State */
         <div className="rounded-xl border border-dashed border-[#cfe1d5] bg-white p-10 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#f0f7f2] text-[#2e7d5b]">
             <FileText className="size-6" />
           </div>
           <h3 className="mt-3 text-sm font-semibold text-[#12332a]">
-            {query ? 'No matching campaigns' : `No ${section.toLowerCase()} emails`}
+            {query ? 'No matching campaigns' : `No ${section.toLowerCase()} campaigns`}
           </h3>
           <p className="mx-auto mt-1 max-w-sm text-xs text-[#708a7f]">
             {query
-              ? `No campaigns matched your search for "${query}". Try adjusting your keywords.`
-              : 'Compose and schedule your first campaign to get outreach flowing.'}
+              ? `No campaigns matched "${query}". Try different keywords.`
+              : !backendOnline
+              ? 'Start the backend server to load your campaigns.'
+              : 'Use the Compose button in the sidebar to schedule your first campaign.'}
           </p>
-          <div className="mt-4">
-            <button
-              type="button"
-              onClick={onComposeClick}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#164b38] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#1f5e47]"
-            >
-              <Plus className="size-3.5" />
-              <span>Compose Campaign</span>
-            </button>
-          </div>
+          {!query && backendOnline && (
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={onComposeClick}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#164b38] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#1f5e47]"
+              >
+                <Mail className="size-3.5" />
+                <span>Compose Campaign</span>
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

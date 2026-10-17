@@ -7,4 +7,5 @@ minimumReleaseAgeExclude:
 allowBuilds:
   '@firebase/util': true
   esbuild: true
+  msgpackr-extract: true
   protobufjs: true

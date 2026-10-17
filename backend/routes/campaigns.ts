@@ -1,0 +1,297 @@
+import { Request, Response } from 'express'
+import { AuthenticatedRequest } from '../middleware/auth'
+import { query, pool } from '../db/pool'
+import { parseRecipients } from '../services/csv-parser'
+import { queueCampaignJobs } from '../services/worker'
+import multer from 'multer'
+
+export const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+  fileFilter: (_req, file, cb) => {
+    if (
+      file.mimetype === 'text/csv' ||
+      file.mimetype === 'text/plain' ||
+      file.originalname.endsWith('.csv') ||
+      file.originalname.endsWith('.txt')
+    ) {
+      cb(null, true)
+    } else {
+      cb(new Error('Only CSV or TXT files are allowed'))
+    }
+  },
+})
+
+/** List campaigns for the authenticated user */
+export async function listCampaigns(req: AuthenticatedRequest, res: Response) {
+  const uid = req.user!.uid
+  const status = req.query.status as string | undefined
+  const page = Math.max(1, Number(req.query.page) || 1)
+  const limit = Math.min(50, Number(req.query.limit) || 20)
+  const offset = (page - 1) * limit
+
+  let whereClause = `WHERE user_uid = $1`
+  const params: any[] = [uid]
+
+  if (status && status !== 'all') {
+    whereClause += ` AND status = $${params.length + 1}`
+    params.push(status)
+  }
+
+  const campaigns = await query(
+    `SELECT *,
+       COALESCE(
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = id AND r.status = 'sent'),
+         0
+       )::int AS actual_sent,
+       COALESCE(
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = id AND r.status = 'failed'),
+         0
+       )::int AS actual_failed,
+       COALESCE(
+         (SELECT COUNT(*) FROM email_jobs j WHERE j.campaign_id = id AND j.status = 'pending'),
+         0
+       )::int AS jobs_pending
+     FROM campaigns
+     ${whereClause}
+     ORDER BY created_at DESC
+     LIMIT ${limit} OFFSET ${offset}`,
+    params
+  )
+
+  const [{ total }] = await query(
+    `SELECT COUNT(*)::int AS total FROM campaigns ${whereClause}`,
+    params
+  )
+
+  res.json({ campaigns, total, page, limit })
+}
+
+/** Get a single campaign with recipients */
+export async function getCampaign(req: AuthenticatedRequest, res: Response) {
+  const { id } = req.params
+  const uid = req.user!.uid
+
+  const rows = await query(
+    `SELECT * FROM campaigns WHERE id = $1 AND user_uid = $2`,
+    [id, uid]
+  )
+  if (!rows.length) return res.status(404).json({ error: 'Campaign not found' })
+
+  const recipients = await query(
+    `SELECT id, email, first_name, company, status, error_message, sent_at
+     FROM recipients WHERE campaign_id = $1 ORDER BY created_at ASC LIMIT 200`,
+    [id]
+  )
+
+  res.json({ campaign: rows[0], recipients })
+}
+
+/** Create a campaign from JSON body (inline recipient emails) */
+export async function createCampaign(req: AuthenticatedRequest, res: Response) {
+  const uid = req.user!.uid
+  const {
+    subject,
+    body,
+    recipients: recipientEmails,
+    sender_name,
+    sender_email,
+    scheduled_at,
+    delay_seconds = 30,
+    hourly_limit = 40,
+  } = req.body
+
+  if (!subject || !body) {
+    return res.status(400).json({ error: 'subject and body are required' })
+  }
+
+  // Resolve sender
+  let effectiveSenderName = sender_name
+  let effectiveSenderEmail = sender_email
+
+  if (!effectiveSenderEmail) {
+    const defaults = await query(
+      `SELECT sender_name, sender_email FROM sender_profiles
+       WHERE user_uid = $1 AND is_default = TRUE LIMIT 1`,
+      [uid]
+    )
+    if (defaults.length) {
+      effectiveSenderName = defaults[0].sender_name
+      effectiveSenderEmail = defaults[0].sender_email
+    } else {
+      // Fallback to user's Firebase email
+      const users = await query(`SELECT email FROM users WHERE uid = $1`, [uid])
+      effectiveSenderEmail = users[0]?.email || 'noreply@reachinbox.ai'
+    }
+  }
+
+  // Validate recipients
+  const emails: string[] = Array.isArray(recipientEmails)
+    ? recipientEmails.map((e: string) => e.trim().toLowerCase()).filter(Boolean)
+    : []
+
+  if (!emails.length) {
+    return res.status(400).json({ error: 'At least one recipient email is required' })
+  }
+
+  const scheduledAt = scheduled_at ? new Date(scheduled_at) : new Date()
+
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+
+    // Insert campaign
+    const { rows: campRows } = await client.query(
+      `INSERT INTO campaigns
+         (user_uid, subject, body, sender_name, sender_email, scheduled_at,
+          delay_seconds, hourly_limit, total_recipients, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'scheduled')
+       RETURNING *`,
+      [
+        uid, subject, body,
+        effectiveSenderName || null,
+        effectiveSenderEmail,
+        scheduledAt,
+        delay_seconds, hourly_limit, emails.length,
+      ]
+    )
+    const campaign = campRows[0]
+
+    // Insert recipients
+    for (const email of emails) {
+      await client.query(
+        `INSERT INTO recipients (campaign_id, user_uid, email) VALUES ($1,$2,$3)`,
+        [campaign.id, uid, email]
+      )
+    }
+
+    await client.query('COMMIT')
+
+    // Queue jobs (async — don't await in request cycle)
+    queueCampaignJobs(campaign.id).catch(console.error)
+
+    res.status(201).json({ campaign })
+  } catch (err: any) {
+    await client.query('ROLLBACK')
+    console.error('[Campaigns] Create error:', err.message)
+    res.status(500).json({ error: 'Failed to create campaign', detail: err.message })
+  } finally {
+    client.release()
+  }
+}
+
+/** Upload CSV/TXT recipients for a new campaign */
+export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Response) {
+  const uid = req.user!.uid
+  const file = (req as any).file as Express.Multer.File | undefined
+
+  const {
+    subject, body, sender_name, sender_email,
+    scheduled_at, delay_seconds = 30, hourly_limit = 40,
+  } = req.body
+
+  if (!subject || !body) {
+    return res.status(400).json({ error: 'subject and body are required' })
+  }
+
+  if (!file) {
+    return res.status(400).json({ error: 'CSV or TXT file is required' })
+  }
+
+  const parsed = parseRecipients(file.buffer, file.mimetype)
+
+  if (!parsed.recipients.length) {
+    return res.status(400).json({
+      error: 'No valid email addresses found in file',
+      parseErrors: parsed.errors,
+    })
+  }
+
+  // Resolve sender (same logic as createCampaign)
+  let effectiveSenderName = sender_name
+  let effectiveSenderEmail = sender_email
+  if (!effectiveSenderEmail) {
+    const defaults = await query(
+      `SELECT sender_name, sender_email FROM sender_profiles
+       WHERE user_uid = $1 AND is_default = TRUE LIMIT 1`,
+      [uid]
+    )
+    if (defaults.length) {
+      effectiveSenderName = defaults[0].sender_name
+      effectiveSenderEmail = defaults[0].sender_email
+    } else {
+      const users = await query(`SELECT email FROM users WHERE uid = $1`, [uid])
+      effectiveSenderEmail = users[0]?.email || 'noreply@reachinbox.ai'
+    }
+  }
+
+  const scheduledAt = scheduled_at ? new Date(scheduled_at) : new Date()
+
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+
+    const { rows: campRows } = await client.query(
+      `INSERT INTO campaigns
+         (user_uid, subject, body, sender_name, sender_email, scheduled_at,
+          delay_seconds, hourly_limit, total_recipients, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'scheduled')
+       RETURNING *`,
+      [
+        uid, subject, body,
+        effectiveSenderName || null, effectiveSenderEmail,
+        scheduledAt, delay_seconds, hourly_limit, parsed.recipients.length,
+      ]
+    )
+    const campaign = campRows[0]
+
+    for (const r of parsed.recipients) {
+      await client.query(
+        `INSERT INTO recipients (campaign_id, user_uid, email, first_name, company)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [campaign.id, uid, r.email, r.first_name || null, r.company || null]
+      )
+    }
+
+    await client.query('COMMIT')
+    queueCampaignJobs(campaign.id).catch(console.error)
+
+    res.status(201).json({
+      campaign,
+      parseResult: {
+        total: parsed.recipients.length,
+        duplicates: parsed.duplicates,
+        skipped: parsed.skipped,
+        errors: parsed.errors,
+      },
+    })
+  } catch (err: any) {
+    await client.query('ROLLBACK')
+    res.status(500).json({ error: 'Failed to create campaign', detail: err.message })
+  } finally {
+    client.release()
+  }
+}
+
+/** Pause a campaign (stops new jobs from processing) */
+export async function pauseCampaign(req: AuthenticatedRequest, res: Response) {
+  const { id } = req.params
+  await query(
+    `UPDATE campaigns SET status='paused', updated_at=NOW()
+     WHERE id=$1 AND user_uid=$2`,
+    [id, req.user!.uid]
+  )
+  res.json({ id, status: 'paused' })
+}
+
+/** Resume a paused campaign */
+export async function resumeCampaign(req: AuthenticatedRequest, res: Response) {
+  const { id } = req.params
+  await query(
+    `UPDATE campaigns SET status='scheduled', updated_at=NOW()
+     WHERE id=$1 AND user_uid=$2`,
+    [id, req.user!.uid]
+  )
+  queueCampaignJobs(id).catch(console.error)
+  res.json({ id, status: 'scheduled' })
+}
