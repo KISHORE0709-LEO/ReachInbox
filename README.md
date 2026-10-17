@@ -1,193 +1,352 @@
 # ReachInbox — Cold Outreach & Email Scheduling Platform
 
-A functional, production-minded email scheduling platform built with Next.js, Firebase Auth, Express, PostgreSQL, Redis, BullMQ, and Bull Board.
+> **A functional, production-minded email scheduling application built for high-reliability cold outreach campaigns.**  
+> Features Next.js 16 (App Router), Firebase Authentication, Express.js API, PostgreSQL 16, Redis 7, BullMQ distributed queues, Bull Board live monitoring, Ethereal SMTP transport, and Slack OAuth alerting.
 
 ---
 
-## Architecture Overview
+## Architecture Diagram
 
 ```
-┌─────────────────────────────────┐     Firebase ID Token      ┌────────────────────────────────────────┐
-│  Next.js 16 (App Router)        │ ─────────────────────────► │  Express.js API (Port 5000)            │
-│  (Vercel Ready)                 │                            │  (Render / Long-running Host)          │
-│                                 │ ◄───────────────────────── │                                        │
-│  • Firebase Auth (Google+Pass)  │       JSON responses       │  • Firebase Admin Token Verification   │
-│  • White & Emerald Green Theme  │                            │  • Bull Board UI (/admin/queues)       │
-│  • Compose (CSV/TXT Upload)     │                            │  • Slack OAuth & Automated Alerts      │
-│  • Live Queue Telemetry         │                            │  • Elasticsearch + Full-text Fallback  │
-│  • Sender & Rate Limit Settings │                            │  • Ethereal SMTP with Preview URLs     │
-└─────────────────────────────────┘                            └───────────────────┬────────────────────┘
-                                                                                   │
-                                              ┌────────────────────────────────────┴────────────────────────────────────┐
-                                              ▼                                                                         ▼
-                               ┌───────────────────────────────┐                                         ┌───────────────────────────────┐
-                               │  PostgreSQL 16 Database       │                                         │  Redis 7 + BullMQ Queue       │
-                               │  • users                      │                                         │  • Persistent delayed jobs    │
-                               │  • campaigns                  │                                         │  • Configurable concurrency   │
-                               │  • recipients                 │                                         │  • Cross-worker rate limits   │
-                               │  • sender_profiles            │                                         │  • Cross-worker minimum delay │
-                               │  • slack_integrations         │                                         │  • Safe job rescheduling      │
-                               │  • audit_events               │                                         │  • Exponential backoff retries│
-                               └───────────────────────────────┘                                         └───────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                       FRONTEND WORKSPACE (Next.js 16)                                  │
+│                                                                                                        │
+│   ┌────────────────────────┐    ┌────────────────────────┐    ┌────────────────────────────────────┐   │
+│   │  Firebase Auth (Web)   │    │  Unified Dashboard UI  │    │  Compose & Recipient Parser        │   │
+│   │  • Google OAuth 2.0    │    │  • White & Emerald Grn │    │  • CSV Parser (email, name, co.)   │   │
+│   │  • Email / Password    │    │  • Contextual Search   │    │  • TXT Parser (1 email per line)   │   │
+│   │  • Token Auto-Refresh  │    │  • Responsive Sidebar  │    │  • Deduplication & Format Regex    │   │
+│   └───────────┬────────────┘    └───────────┬────────────┘    └─────────────────┬──────────────────┘   │
+└───────────────┼─────────────────────────────┼───────────────────────────────────┼──────────────────────┘
+                │                             │                                   │
+                ▼                             ▼                                   ▼
+        [Firebase ID Token]          [HTTP REST Calls]                   [Multipart / JSON Data]
+                │                             │                                   │
+┌───────────────┴─────────────────────────────┴───────────────────────────────────┴──────────────────────┐
+│                                       BACKEND SERVER (Express.js :5000)                                │
+│                                                                                                        │
+│   ┌────────────────────────────────────────────────────────────────────────────────────────────────┐   │
+│   │  Auth Middleware: Verifies Firebase ID Token via Firebase Admin SDK (Isolates User Tenancy)    │   │
+│   └───────────────────────────────────────────────┬────────────────────────────────────────────────┘   │
+│                                                   │                                                    │
+│         ┌─────────────────────────────────────────┼────────────────────────────────────────┐           │
+│         ▼                                         ▼                                        ▼           │
+│   ┌───────────────────────────┐             ┌───────────────────────────┐            ┌─────────────────┐ │
+│   │  API Controllers & Routes │             │  Bull Board Live UI       │            │  Slack Service  │ │
+│   │  • /api/campaigns         │             │  • Mounted at:            │            │  • OAuth 2.0    │ │
+│   │  • /api/queue/stats       │             │    /admin/queues          │            │  • Webhooks     │ │
+│   │  • /api/sender-profiles   │             │  • Queue metrics visualizer│           │  • Rate Alerts  │ │
+│   │  • /api/search (ES / DB)  │             │  • Job retry & inspection │            └─────────────────┘ │
+│   └─────────────┬─────────────┘             └─────────────┬─────────────┘                                │
+│                 │                                         │                                              │
+│                 ▼                                         ▼                                              │
+│   ┌────────────────────────────────────────────────────────────────────────────────────────────────┐   │
+│   │  BullMQ Queue Manager (email-queue) & Worker Dispatcher                                        │   │
+│   │  • Staggers dispatches with delay: run_at = scheduled_at + (index × delay_seconds)             │   │
+│   │  • Enforces worker concurrency = 5 jobs in parallel                                            │   │
+│   │  • Coordinates per-sender limits via atomic Redis keys across multiple workers                 │   │
+│   │  • Zero-drop rescheduling: moves rate-limited jobs to next clock-hour window                   │   │
+│   └─────────────┬─────────────────────────────────────────┬────────────────────────────────────────┘   │
+└─────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────┘
+                  │                                         │
+                  ▼                                         ▼
+   ┌───────────────────────────────┐         ┌───────────────────────────────┐
+   │  PostgreSQL 16 Database       │         │  Redis 7 In-Memory Broker     │
+   │  (:5432)                      │         │  (:6379)                      │
+   │                               │         │                               │
+   │  • users                      │         │  • bull:email-queue:*         │
+   │  • campaigns                  │         │    (delayed / waiting / active│
+   │  • recipients                 │         │  • ratelimit:sender:<email>   │
+   │  • email_jobs                 │         │    (atomic INCR hourly cap)   │
+   │  • sender_profiles            │         │  • lastsend:sender:<email>    │
+   │  • slack_integrations         │         │    (minimum delay tracker)    │
+   │  • audit_events               │         └───────────────────────────────┘
+   └───────────────────────────────┘
+                  │
+                  ▼
+   ┌───────────────────────────────┐
+   │  Outgoing SMTP Transport      │
+   │                               │
+   │  • Production: Custom SMTP    │
+   │  • Test: Ethereal SMTP        │
+   │    (Generates preview URLs)   │
+   └───────────────────────────────┘
 ```
 
 ---
 
-## Core Features Implemented
+## Job Scheduling & Rate-Limiting Flowchart
 
-### 1. Polished Responsive UI (White & Emerald Green)
-- **Unified Workspace Layout**: Eliminated redundant horizontal headers; branding and user profile integrated cleanly in the left sidebar (285px).
-- **Single Primary Action**: One prominent `Compose Campaign` button in the sidebar; redundant "New Campaign" buttons eliminated.
-- **Contextual Search**: Search bar is placed contextually inside toolbar/search views instead of occupying global space.
-- **Live Queue Monitor**: Real-time worker engine telemetry, active worker concurrency, live BullMQ counters (`Pending`, `Delayed`, `In-Flight`, `Completed`, `Failed`), upcoming jobs timeline, and direct button to Bull Board.
-- **Organized Settings View**:
-  1. Account profile & token verification status
-  2. Sender profiles management (custom From address & default selection)
-  3. Delivery limits & safety thresholds
-  4. Slack workspace integration (OAuth, channel routing, test message, disconnect)
-  5. Email delivery / SMTP configuration
-  6. Secure session sign out
-
-### 2. BullMQ + Redis Queue Engine
-- Persistent delayed email jobs with BullMQ and Redis.
-- Configurable worker concurrency (`WORKER_CONCURRENCY=5`).
-- Redis-backed coordination across multiple workers:
-  - **Minimum delay between sends**: Enforces delay per sender email (`delay_seconds`).
-  - **Per-sender hourly limits**: Atomic Redis pipeline tracking (`ratelimit:sender:<email>:<hour>`).
-  - **Safe Rescheduling**: When hourly limits are reached, jobs are **never dropped or lost**; they are automatically rescheduled to the start of the next hour window.
-  - **Exponential Backoff**: Automatic retry policy for transient SMTP failures (3 attempts, 10s base delay).
-
-### 3. Protected Bull Board Dashboard
-- Real-time queue visualizer mounted at `/admin/queues`.
-- Inspect active, waiting, delayed, completed, and failed jobs.
-- Retry failed jobs or pause queues directly from the browser.
-
-### 4. Real Slack OAuth & Hourly Limit Alerts
-- OAuth 2.0 authorization flow (`/api/slack/oauth-url` → `/api/slack/callback`).
-- Secure token persistence in PostgreSQL `slack_integrations` table.
-- Real-time notification dispatched to Slack when a sender hits the hourly threshold.
-- Interactive connection controls in Settings: "Connect Slack", "Send Test Message", and "Disconnect".
-
-### 5. Compose Workflow & Recipient Parser
-- Support for both **CSV** (with required `email`, optional `first_name`, optional `company`) and **TXT** files (one email per line).
-- Automatic normalization, RFC-compliant email regex validation, and duplicate elimination.
-- Live recipient preview table and validation summary before scheduling.
-- Variable personalization: `{{first_name}}`, `{{company}}`, `{{email}}`.
-- 2-step confirmation with schedule timeline estimate.
-
-### 6. Search Service (Elasticsearch + Fallback)
-- Dual-engine search architecture:
-  - Connects to **Elasticsearch** when `ELASTICSEARCH_URL` is set, querying multi-match with fuzziness.
-  - Automatically falls back to PostgreSQL full-text/`ILIKE` search if Elasticsearch is offline or unconfigured, ensuring search **never fails or returns 500**.
-
-### 7. SMTP Delivery (Ethereal + Production)
-- When no production SMTP is specified, automatically generates an **Ethereal test account**.
-- Logs clickable web preview URLs for every sent email in the terminal.
-- Production SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`) supported via STARTTLS/TLS.
+```
+Campaign Scheduled (JSON or CSV/TXT)
+  │
+  ├─► 1. Save campaign & recipients into PostgreSQL
+  │
+  └─► 2. Enqueue BullMQ delayed jobs with deterministic ID (email_<recipient_id>)
+        │
+        ▼
+   BullMQ Worker wakes up when run_at delay expires
+        │
+        ├─► Delay Check: Has minimum delay passed for sender since last send?
+        │     ├── NO  ──► Reschedule job by remaining wait milliseconds
+        │     └── YES ──► Proceed to Rate Limit Check
+        │
+        ├─► Hourly Limit Check: Atomic Redis INCR on ratelimit:sender:<email>:<hour>
+        │     ├── EXCEEDED ──► 1. Reschedule job to next hour window (Never Dropped)
+        │     │                2. Dispatch automated alert to connected Slack channel
+        │     └── ALLOWED  ──► Proceed to Dispatch
+        │
+        ├─► Personalize Template ({{first_name}}, {{company}}, {{email}})
+        │
+        ├─► Send via SMTP Transport (Ethereal test account or Production SMTP)
+        │
+        └─► Update Database:
+              • Recipient status = 'sent'
+              • Campaign sent_count = sent_count + 1
+              • Log audit_events record
+```
 
 ---
 
-## Quickstart & Local Development
+## Quickstart: Running the Application Locally
 
-### 1. Clone & Install Dependencies
+### Prerequisites
+- **Node.js**: v20 or higher
+- **pnpm**: v12 or higher (`npm install -g pnpm`)
+- **Docker & Docker Desktop** (for Redis & PostgreSQL containers) or local PostgreSQL/Redis services.
+
+---
+
+### Step 1: Clone and Install Dependencies
 ```bash
-git clone <repo-url>
+git clone <repository_url>
 cd ReachInbox
 pnpm install
 ```
 
-### 2. Configure Environment Variables
+---
+
+### Step 2: Configure Environment Variables
+Copy `.env.example` to `.env.local`:
 ```bash
 cp .env.example .env.local
 ```
-Review `.env.local`:
-- PostgreSQL credentials (`PG_HOST`, `PG_PORT`, `PG_USER`, `PG_PASSWORD`, `PG_DB`).
-- Redis URL (`REDIS_URL=redis://127.0.0.1:6379`).
-- Firebase client configuration (already pre-populated for testing).
 
-### 3. Start PostgreSQL and Redis (Docker Compose)
-```bash
-docker compose up -d
-```
-Verify containers are running:
-```bash
-docker ps
-```
+Configure the following variables in `.env.local`:
 
-### 4. Start the Express Backend
-```bash
-pnpm run backend
-```
-You will see:
-```
-[Redis] Connected to Redis at redis://127.0.0.1:6379
-[DB] Running migrations...
-[DB] Migrations complete ✓
-[BullMQ] Starting email worker (concurrency: 5)...
-[Worker] Started — polling every 5s
-[ReachInbox] Backend listening on http://localhost:5000
-[ReachInbox] Health: http://localhost:5000/api/health
-[ReachInbox] Bull Board: http://localhost:5000/admin/queues
-```
+```env
+# ─── Client-side Firebase Configuration ─────────────────────────────────────
+NEXT_PUBLIC_FIREBASE_API_KEY=your_firebase_api_key
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=reachinbox-c4fac.firebaseapp.com
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=reachinbox-c4fac
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=reachinbox-c4fac.firebasestorage.app
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=566242044686
+NEXT_PUBLIC_FIREBASE_APP_ID=1:566242044686:web:fed065ed64bac6f837455f
 
-### 5. Start the Next.js Frontend
-```bash
-pnpm run dev
+# ─── Backend API Settings ───────────────────────────────────────────────────
+PORT=5000
+EXPRESS_PORT=5000
+NEXT_PUBLIC_EXPRESS_API_URL=http://localhost:5000
+FRONTEND_URL=http://localhost:3000
+
+# ─── PostgreSQL Database ───────────────────────────────────────────────────
+PG_HOST=127.0.0.1
+PG_PORT=5432
+PG_DB=reachinbox_db
+PG_USER=postgres
+PG_PASSWORD=your_postgres_password
+
+# ─── Redis & BullMQ Queue ──────────────────────────────────────────────────
+REDIS_URL=redis://127.0.0.1:6379
+WORKER_CONCURRENCY=5
+
+# ─── SMTP (Leave blank to use Ethereal Email automatically) ─────────────────
+# SMTP_HOST=
+# SMTP_PORT=587
+# SMTP_USER=
+# SMTP_PASS=
+
+# ─── Slack OAuth (Optional for local testing) ──────────────────────────────
+# SLACK_CLIENT_ID=your_slack_client_id
+# SLACK_CLIENT_SECRET=your_slack_client_secret
+# SLACK_REDIRECT_URI=http://localhost:5000/api/slack/callback
 ```
-Open **http://localhost:3000** in your browser.
 
 ---
 
-## API Reference
+### Step 3: Start Redis and PostgreSQL (Docker)
+Start the pre-configured PostgreSQL and Redis containers with Docker Compose:
+```bash
+docker compose up -d
+```
 
-All protected endpoints require `Authorization: Bearer <Firebase_ID_Token>`.
+Verify both services are healthy:
+```bash
+docker ps
+```
+You should see `reachinbox_postgres` (port 5432) and `reachinbox_redis` (port 6379) active.
+
+*(Note: If you have native PostgreSQL or Redis installed locally, they can be used directly by adjusting `PG_*` and `REDIS_URL` in `.env.local`)*.
+
+---
+
+### Step 4: Run the Backend Server
+In your first terminal:
+```bash
+pnpm run backend
+```
+
+Upon launching, the backend will:
+1. Connect to Redis at `redis://127.0.0.1:6379`
+2. Automatically execute PostgreSQL migrations (`users`, `campaigns`, `recipients`, `email_jobs`, `slack_integrations`, `audit_events`)
+3. Initialize the BullMQ `email-queue` worker with concurrency of 5
+4. Mount the live **Bull Board** monitoring dashboard at `/admin/queues`
+5. Start listening on `http://localhost:5000`
+
+---
+
+### Step 5: Run the Frontend Application
+In your second terminal:
+```bash
+pnpm run dev
+```
+
+Open **http://localhost:3000** in your browser. You can sign in using Google OAuth or test email/password accounts.
+
+---
+
+## Ethereal Email Setup & Verification
+
+ReachInbox is designed to allow zero-config email testing without risking real domain sender reputations.
+
+1. **Automatic Test Account Generation**:  
+   If `SMTP_HOST`, `SMTP_USER`, and `SMTP_PASS` are left commented or empty in `.env.local`, the mailer service automatically provisions a transient Ethereal test mailbox via `nodemailer.createTestAccount()`.
+2. **Inspecting Dispatched Messages**:  
+   When a campaign job executes, the worker dispatches the email to Ethereal and outputs a clickable web preview URL in your backend terminal:
+   ```text
+   [Mailer] Using Ethereal test account: kris.spencer@ethereal.email
+   [Mailer] Preview URL: https://ethereal.email/message/WaQKMgKddxQDoou...
+   [BullMQ] Job send_3b9f... completed successfully
+   ```
+3. **Using Custom / Production SMTP**:  
+   To use SendGrid, Mailgun, AWS SES, or Gmail, simply uncomment and provide your credentials in `.env.local`:
+   ```env
+   SMTP_HOST=smtp.sendgrid.net
+   SMTP_PORT=587
+   SMTP_USER=apikey
+   SMTP_PASS=your_actual_api_key
+   ```
+
+---
+
+## Architecture Deep-Dive
+
+### 1. How Scheduling Works
+1. **User Flow**: In the Compose Campaign modal, the user inputs subject, body, sender identity, start date/time, delay (e.g. 30 seconds), and hourly limit (e.g. 40 emails/hr).
+2. **Recipient Staggering**: When recipients are parsed (via manual input, CSV, or TXT), each recipient `i` is assigned a calculated target timestamp:
+   $$\text{run\_at}_i = \text{scheduled\_at} + (i \times \text{delay\_seconds} \times 1000)$$
+3. **Persistent Delayed Job Registration**:
+   - The campaign and recipient records are committed to PostgreSQL within an atomic transaction.
+   - For every recipient, a BullMQ job is added to `email-queue` with a delay parameter:
+     $$\text{delay} = \max(0, \text{run\_at}_i - \text{Date.now()})$$
+   - Each job is registered with an idempotency key: `jobId: email_<recipient_id>`. This prevents duplicate job queuing on network retries or campaign edits.
+
+### 2. How Persistence on Restart is Handled
+- **Zero In-Memory Queues**: No job state is stored in Node.js volatile memory.
+- **Dual-Layer Persistence**:
+  1. **PostgreSQL**: Stores authoritative campaign metadata, recipient states (`pending`, `queued`, `sent`, `failed`), retry attempts, and audit events.
+  2. **Redis AOF / BullMQ**: BullMQ delayed jobs are persisted in Redis sorted sets (`zset`). 
+- **Crash Recovery**: If the backend process crashes or restarts, BullMQ immediately re-attaches to Redis on startup. Delayed jobs scheduled for future times remain queued; jobs that matured during the downtime are picked up and executed in order.
+- **Atomic Job Claiming**: The worker utilizes BullMQ atomic Lua scripts and PostgreSQL `SELECT FOR UPDATE SKIP LOCKED` patterns to ensure multiple workers never execute the same recipient twice.
+
+### 3. How Rate Limiting & Concurrency are Implemented
+- **Configurable Worker Concurrency**:
+  - Controlled by `WORKER_CONCURRENCY=5`. The BullMQ worker processes up to 5 jobs simultaneously across available CPU cores.
+- **Distributed Redis Rate Limiting**:
+  - Rather than relying on in-memory counters (which break when scaling to multiple worker servers), rate limits are coordinated through Redis.
+  - An atomic Redis pipeline increments `ratelimit:sender:<normalized_email>:<hour_timestamp>` with a 3600-second TTL.
+  - If the counter exceeds the sender's configured hourly threshold:
+    1. The job is **not dropped, failed, or canceled**.
+    2. The worker computes the exact seconds remaining until the next clock-hour window.
+    3. The job is safely postponed using `job.moveToDelayed(nextHourTimestamp)`.
+    4. If the user has connected Slack, an automated notification is posted alerting them that the sender has reached their hourly sending threshold and remaining jobs are deferred.
+- **Cross-Worker Minimum Delay**:
+  - Redis key `lastsend:sender:<normalized_email>` stores the epoch timestamp of the sender's most recent dispatch.
+  - Even if multiple workers concurrently awaken, each worker verifies that `Date.now() - last_send >= delay_seconds`. If the elapsed time is insufficient, the job is delayed by the remaining milliseconds.
+
+---
+
+## Feature Implementation Matrix
+
+| Category | Hiring Assignment Requirement | Implementation Details | Code References |
+|---|---|---|---|
+| **Backend** | **Scheduler** | BullMQ delayed queue with staggered timestamp calculation | [`backend/services/queue.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/services/queue.ts) |
+| **Backend** | **Persistence on Restart** | Dual PostgreSQL 16 + Redis 7 persistence; zero in-memory jobs | [`backend/db/migrate.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/db/migrate.ts) |
+| **Backend** | **Rate Limiting** | Atomic Redis INCR per sender per hour with safe rescheduling | [`backend/services/redis.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/services/redis.ts) |
+| **Backend** | **Worker Concurrency** | Configurable BullMQ concurrency (`WORKER_CONCURRENCY=5`) | [`backend/services/queue.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/services/queue.ts) |
+| **Backend** | **Idempotency** | Deterministic job IDs (`email_<id>`) and DB status guards | [`backend/routes/campaigns.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/routes/campaigns.ts) |
+| **Backend** | **Live Queue Visualizer** | Protected Bull Board UI mounted at `/admin/queues` | [`backend/index.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/index.ts) |
+| **Backend** | **Test Mail Delivery** | Automatic Ethereal SMTP account generation & preview URLs | [`backend/services/mailer.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/services/mailer.ts) |
+| **Backend** | **Slack Integration** | OAuth 2.0 flow, token storage, and rate-limit notifications | [`backend/routes/slack.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/routes/slack.ts) |
+| **Backend** | **Search Engine** | Elasticsearch client with PostgreSQL full-text/ILIKE fallback | [`backend/services/search.ts`](file:///d:/Kishore/New_project/ReachInbox/backend/services/search.ts) |
+| **Frontend** | **Authentication** | Firebase Auth (Google OAuth 2.0 & Email/Password) | [`lib/firebase.ts`](file:///d:/Kishore/New_project/ReachInbox/lib/firebase.ts), [`components/auth-guard.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/auth-guard.tsx) |
+| **Frontend** | **Dashboard Layout** | Responsive 285px sidebar, unified workspace, no redundant header | [`components/dashboard/sidebar.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/dashboard/sidebar.tsx) |
+| **Frontend** | **Campaign Views** | Scheduled, Sent, and Failed views with live database counts | [`components/dashboard/email-list.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/dashboard/email-list.tsx) |
+| **Frontend** | **Compose & Upload** | CSV/TXT upload, RFC regex validator, deduplication, preview | [`components/dashboard/compose-modal.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/dashboard/compose-modal.tsx) |
+| **Frontend** | **Queue Monitor UI** | 5-metric telemetry strip, active pipelines, upcoming job table | [`components/dashboard/queue-monitor.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/dashboard/queue-monitor.tsx) |
+| **Frontend** | **Settings Workspace** | Senders, Delivery limits, Slack OAuth, SMTP status, Sign out | [`components/dashboard/settings-view.tsx`](file:///d:/Kishore/New_project/ReachInbox/components/dashboard/settings-view.tsx) |
+| **Frontend** | **Contextual Search** | Dedicated search archive and contextual filter inputs | [`app/dashboard/page.tsx`](file:///d:/Kishore/New_project/ReachInbox/app/dashboard/page.tsx) |
+
+---
+
+## API Endpoints Reference
+
+All application endpoints (except `/api/health`, `/admin/queues`, and `/api/slack/callback`) require a valid Firebase ID Token passed in the header:  
+`Authorization: Bearer <Firebase_ID_Token>`
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/health` | Public service health & Bull Board URL |
-| `GET` | `/admin/queues` | Live Bull Board queue dashboard |
-| `GET` | `/api/slack/callback` | Slack OAuth redirect handler |
-| `GET` | `/api/me` | Authenticate user & sync profile |
-| `GET` | `/api/sender-profiles` | List user sender profiles |
-| `POST` | `/api/sender-profiles` | Create new sender profile |
-| `DELETE` | `/api/sender-profiles/:id` | Remove sender profile |
-| `GET` | `/api/campaigns` | List campaigns with live recipient counts |
-| `GET` | `/api/campaigns/:id` | Get campaign details & recipients |
+| `GET` | `/api/health` | Public service health check & version info |
+| `GET` | `/admin/queues` | Live Bull Board queue visualizer dashboard |
+| `GET` | `/api/slack/callback` | Public Slack OAuth 2.0 redirect handler |
+| `GET` | `/api/me` | Authenticate user & sync profile to PostgreSQL |
+| `GET` | `/api/sender-profiles` | List user's verified sender profiles |
+| `POST` | `/api/sender-profiles` | Create a new custom sender profile |
+| `DELETE` | `/api/sender-profiles/:id` | Delete a sender profile |
+| `GET` | `/api/campaigns` | List campaigns with live recipient counts & filters |
+| `GET` | `/api/campaigns/:id` | Retrieve campaign details and recipient list |
 | `POST` | `/api/campaigns` | Create campaign with JSON recipients |
 | `POST` | `/api/campaigns/upload` | Create campaign with CSV/TXT multipart upload |
-| `PATCH` | `/api/campaigns/:id/pause` | Pause campaign dispatching |
-| `PATCH` | `/api/campaigns/:id/resume`| Resume paused campaign |
+| `PATCH` | `/api/campaigns/:id/pause` | Pause campaign execution |
+| `PATCH` | `/api/campaigns/:id/resume` | Resume paused campaign |
 | `GET` | `/api/queue/stats` | Real-time BullMQ & DB queue telemetry |
-| `GET` | `/api/search?q=keyword` | Unified search across campaigns and recipients |
-| `GET` | `/api/slack/status` | Current Slack integration state |
-| `GET` | `/api/slack/oauth-url` | Generate Slack OAuth URL |
+| `GET` | `/api/search?q=query` | Unified search across campaigns and recipients |
+| `GET` | `/api/slack/status` | Current Slack workspace connection state |
+| `GET` | `/api/slack/oauth-url` | Generate Slack authorization URL |
 | `POST` | `/api/slack/disconnect` | Disconnect Slack integration |
-| `POST` | `/api/slack/test` | Send test notification to Slack |
+| `POST` | `/api/slack/test` | Dispatch a test message to Slack |
 
 ---
 
 ## Production Deployment Guide
 
-### Frontend → Vercel
-1. Import repository on [Vercel](https://vercel.com).
-2. Set Environment Variables:
+### Deploying Frontend to Vercel
+1. Push your repository to GitHub / GitLab.
+2. Import the project on [Vercel](https://vercel.com).
+3. Set the build environment variables:
    - `NEXT_PUBLIC_FIREBASE_*` (from Firebase Console)
    - `NEXT_PUBLIC_EXPRESS_API_URL` = `https://your-backend.onrender.com`
-3. Deploy! Next.js App Router builds automatically with static optimization.
+4. Deploy. Next.js 16 will compile with static optimization.
 
-### Backend → Render / Railway
+### Deploying Backend to Render / Railway
 1. Create a new **Web Service** on [Render](https://render.com).
-2. Build Command: `pnpm install`
-3. Start Command: `pnpm run backend`
-4. Set Environment Variables:
-   - `DATABASE_URL` = Hosted PostgreSQL URL (Supabase, Neon, or Render PostgreSQL).
-   - `REDIS_URL` = Hosted Redis URL (Upstash Redis or Render Redis).
+2. Set Build Command: `pnpm install`
+3. Set Start Command: `pnpm run backend`
+4. Provide the following hosted production environment variables:
+   - **PostgreSQL**: Provision a database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and set `DATABASE_URL=postgres://user:pass@ep-xyz.neon.tech/neondb?sslmode=require`.
+   - **Redis**: Provision an instance on [Upstash](https://upstash.com) or Render Redis and set `REDIS_URL=rediss://default:token@xyz.upstash.io:6379`.
    - `FRONTEND_URL` = `https://your-app.vercel.app`
    - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`
    - `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_REDIRECT_URI`
-   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`
 
-### Replacing Local Storage with Cloud Services
-- **PostgreSQL**: Set `DATABASE_URL=postgres://user:pass@ep-xyz.neon.tech/neondb?sslmode=require` (Neon or Supabase).
-- **Redis**: Set `REDIS_URL=rediss://default:token@xyz.upstash.io:6379` (Upstash Redis).
-- State is 100% cloud-hosted; no local disks, in-memory queues, or cron jobs are relied upon.
+*No cron jobs, local files, or temporary disks are utilized. State is 100% cloud-hosted and persistent across restarts.*

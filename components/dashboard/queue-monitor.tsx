@@ -9,11 +9,15 @@ import {
   Zap,
   RefreshCw,
   Mail,
-  PauseCircle,
-  PlayCircle,
   ServerCrash,
-  Wifi,
   WifiOff,
+  ExternalLink,
+  Database,
+  Cpu,
+  Layers,
+  ShieldCheck,
+  HardDrive,
+  Terminal,
 } from 'lucide-react'
 import { useAuth } from '@/lib/auth-context'
 import { fetchWithAuth } from '@/lib/api-client'
@@ -74,14 +78,33 @@ interface QueueMonitorProps {
   onComposeClick: () => void
 }
 
-function StatCard({ label, value, sub, accent }: {
-  label: string; value: string | number; sub: string; accent?: boolean
+function StatCard({
+  label,
+  value,
+  sub,
+  accent,
+  icon: Icon,
+}: {
+  label: string
+  value: string | number
+  sub: string
+  accent?: boolean
+  icon?: React.ComponentType<{ className?: string }>
 }) {
   return (
-    <div className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3">
-      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#708a7f]">{label}</span>
-      <p className={`mt-1 text-lg font-semibold ${accent ? 'text-[#2e7d5b]' : 'text-[#12332a]'}`}>{value}</p>
-      <p className="text-[10px] text-[#708a7f]">{sub}</p>
+    <div className="rounded-xl border border-[#e2ebe5] bg-white p-4 shadow-2xs transition-all hover:border-[#cfe1d5] hover:shadow-xs">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">{label}</span>
+        {Icon && (
+          <div className="flex size-7 items-center justify-center rounded-lg bg-[#f0f8f2] text-[#164b38]">
+            <Icon className="size-3.5" />
+          </div>
+        )}
+      </div>
+      <p className={`mt-2 text-2xl font-bold tracking-tight ${accent ? 'text-[#2e7d5b]' : 'text-[#12332a]'}`}>
+        {value}
+      </p>
+      <p className="mt-0.5 text-[11px] text-[#708a7f]">{sub}</p>
     </div>
   )
 }
@@ -89,14 +112,14 @@ function StatCard({ label, value, sub, accent }: {
 function ProgressBar({ value, max }: { value: number; max: number }) {
   const pct = max > 0 ? Math.round((value / max) * 100) : 0
   return (
-    <div className="mt-1.5">
-      <div className="flex items-center justify-between mb-0.5">
-        <span className="text-[10px] text-[#708a7f]">{value} / {max} sent</span>
-        <span className="text-[10px] font-semibold text-[#285841]">{pct}%</span>
+    <div className="mt-2">
+      <div className="flex items-center justify-between mb-1 text-[11px]">
+        <span className="font-medium text-[#708a7f]">{value} of {max} dispatched</span>
+        <span className="font-semibold text-[#164b38]">{pct}% complete</span>
       </div>
-      <div className="h-1.5 w-full rounded-full bg-[#edf3ee] overflow-hidden">
+      <div className="h-2 w-full rounded-full bg-[#edf3ee] overflow-hidden">
         <div
-          className="h-full rounded-full bg-[#2e7d5b] transition-all"
+          className="h-full rounded-full bg-linear-to-r from-[#2e7d5b] to-[#43a277] transition-all duration-500"
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -124,13 +147,13 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
         setLastRefreshed(new Date())
       } else if (res.status === 503) {
         setBackendOnline(false)
-        setError('Backend offline — queue data unavailable')
+        setError('Backend offline — queue telemetry unavailable')
       } else {
-        setError(res.data?.error || 'Failed to load queue stats')
+        setError(res.data?.error || 'Failed to load queue telemetry')
       }
     } catch {
       setBackendOnline(false)
-      setError('Cannot reach backend')
+      setError('Cannot reach backend server')
     } finally {
       setLoading(false)
       setIsRefreshing(false)
@@ -139,8 +162,7 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
 
   useEffect(() => {
     fetchStats()
-    // Auto-refresh every 8s
-    const interval = setInterval(fetchStats, 8000)
+    const interval = setInterval(fetchStats, 6000)
     return () => clearInterval(interval)
   }, [fetchStats])
 
@@ -152,229 +174,366 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
   const workerOperational = backendOnline && !error
 
   return (
-    <div className="w-full max-w-4xl space-y-5">
-      {/* Page Heading */}
-      <div className="flex items-center justify-between">
+    <div className="w-full space-y-6">
+      {/* ─── Top Header Bar ────────────────────────────────────────────── */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#12332a] sm:text-2xl">Queue Monitor</h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-xl font-bold tracking-tight text-[#12332a] sm:text-2xl">
+              Queue Monitor & Pipeline Operations
+            </h1>
+            {workerOperational ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e8f6eb] px-2.5 py-0.5 text-xs font-semibold text-[#285841] border border-[#cfe1d5]">
+                <span className="size-2 rounded-full bg-[#2e7d5b] animate-pulse" />
+                Live Engine
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700 border border-red-200">
+                <span className="size-2 rounded-full bg-red-500" />
+                Offline
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-xs text-[#5c7a6e] sm:text-sm">
-            Live scheduler telemetry, worker health, and dispatch status.
+            Real-time distributed BullMQ job telemetry, Redis concurrency slots, and dispatch health.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={isRefreshing || loading}
-          className="flex items-center gap-1.5 rounded-lg border border-[#dbe9df] px-3 py-1.5 text-xs font-medium text-[#476356] transition hover:bg-[#f4f8f5] disabled:opacity-50"
-        >
-          <RefreshCw className={`size-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-          {lastRefreshed ? `Updated ${lastRefreshed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'Refresh'}
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <a
+            href={`${process.env.NEXT_PUBLIC_EXPRESS_API_URL || 'http://localhost:5000'}/admin/queues`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#cfe1d5] bg-white px-3.5 py-2 text-xs font-semibold text-[#164b38] hover:bg-[#edf7f1] transition shadow-2xs hover:shadow-xs"
+          >
+            <Zap className="size-3.5 text-[#2e7d5b]" />
+            <span>Bull Board UI</span>
+            <ExternalLink className="size-3 text-[#708a7f]" />
+          </a>
+
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing || loading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#dbe9df] bg-white px-3.5 py-2 text-xs font-semibold text-[#476356] transition hover:bg-[#f4f8f5] disabled:opacity-50 shadow-2xs"
+          >
+            <RefreshCw className={`size-3.5 ${isRefreshing ? 'animate-spin text-[#164b38]' : ''}`} />
+            <span>
+              {lastRefreshed
+                ? `Updated ${lastRefreshed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                : 'Refresh'}
+            </span>
+          </button>
+        </div>
       </div>
 
-      {/* Engine Status Hero */}
-      <div className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3">
-            <div className={`flex size-10 items-center justify-center rounded-xl ${workerOperational ? 'bg-[#e8f6eb] text-[#164b38]' : 'bg-red-50 text-red-600'}`}>
-              {workerOperational ? <Activity className="size-5" /> : <ServerCrash className="size-5" />}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-[#12332a]">
-                  {workerOperational ? 'Scheduler Engine Active' : 'Backend Unreachable'}
-                </h2>
-                {workerOperational
-                  ? <span className="flex size-2 rounded-full bg-[#2e7d5b] animate-pulse" />
-                  : <span className="flex size-2 rounded-full bg-red-500" />
-                }
-              </div>
-              <p className="text-xs text-[#5c7a6e]">
-                {workerOperational
-                  ? `Worker polling every ${data?.workerStatus.pollIntervalSeconds ?? 5}s · max ${data?.workerStatus.maxConcurrency ?? 3} concurrent jobs`
-                  : 'Start the backend with: pnpm run backend'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <a
-              href={`${process.env.NEXT_PUBLIC_EXPRESS_API_URL || 'http://localhost:5000'}/admin/queues`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#cfe1d5] bg-white px-3 py-1.5 text-xs font-semibold text-[#164b38] hover:bg-[#edf7f1] transition shadow-2xs"
-            >
-              <Zap className="size-3.5 text-[#2e7d5b]" />
-              Bull Board
-            </a>
-            {backendOnline
-              ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#f0f7f2] px-2.5 py-1 text-xs font-semibold text-[#285841]">
-                  <CheckCircle2 className="size-3.5 text-[#2e7d5b]" />
-                  BullMQ Ready
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-                  <WifiOff className="size-3.5" />
-                  Offline
-                </span>
-              )}
-          </div>
-        </div>
-
-        {/* Telemetry Grid */}
+      {/* ─── Top Metric Strip (Widescreen 5 Columns) ───────────────────── */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {loading ? (
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[...Array(4)].map((_, i) => (
-              <div key={i} className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3 animate-pulse">
-                <div className="h-3 w-20 rounded bg-[#e8f1eb] mb-2" />
-                <div className="h-6 w-12 rounded bg-[#e8f1eb]" />
-              </div>
-            ))}
-          </div>
+          [...Array(5)].map((_, i) => (
+            <div key={i} className="h-24 rounded-xl border border-[#edf3ee] bg-white p-4 animate-pulse" />
+          ))
         ) : data ? (
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <StatCard label="Pending" value={data.stats.pending} sub="Awaiting dispatch" />
+          <>
+            <StatCard
+              label="Pending"
+              value={data.stats.pending}
+              sub="Awaiting dispatch window"
+              icon={Clock3}
+            />
             <StatCard
               label="Delayed"
               value={data.stats.bullmq?.delayed ?? 0}
-              sub="Scheduled / Rate-limited"
+              sub="Rate-limit / Scheduled"
+              icon={Layers}
             />
-            <StatCard label="In-Flight" value={data.stats.processing} sub="Active worker concurrency" />
-            <StatCard label="Completed" value={data.stats.completed} sub="Successfully sent" accent />
-            <StatCard label="Failed" value={data.stats.failed} sub="Needs attention" />
-          </div>
+            <StatCard
+              label="In-Flight"
+              value={data.stats.processing}
+              sub="Active worker slots"
+              icon={Cpu}
+            />
+            <StatCard
+              label="Delivered"
+              value={data.stats.completed}
+              sub="Successfully sent"
+              accent
+              icon={CheckCircle2}
+            />
+            <StatCard
+              label="Failed / Retrying"
+              value={data.stats.failed}
+              sub="Exponential backoff queue"
+              icon={AlertCircle}
+            />
+          </>
         ) : (
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {(['Pending', 'Processing', 'Completed', 'Failed'] as const).map(label => (
-              <div key={label} className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#708a7f]">{label}</span>
-                <p className="mt-1 text-lg font-semibold text-[#d1d5db]">–</p>
-                <p className="text-[10px] text-[#708a7f]">No data</p>
-              </div>
-            ))}
-          </div>
+          ['Pending', 'Delayed', 'In-Flight', 'Delivered', 'Failed'].map((label) => (
+            <div key={label} className="rounded-xl border border-[#edf3ee] bg-white p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">{label}</span>
+              <p className="mt-2 text-2xl font-bold text-[#d1d5db]">–</p>
+              <p className="text-[11px] text-[#708a7f]">No telemetry</p>
+            </div>
+          ))
         )}
       </div>
 
-      {/* Error State */}
+      {/* ─── Error Notification ────────────────────────────────────────── */}
       {error && !loading && (
-        <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
+        <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 shadow-2xs">
           <AlertCircle className="size-5 text-red-500 shrink-0" />
           <div>
-            <p className="text-sm font-medium text-red-700">{error}</p>
+            <p className="text-sm font-semibold text-red-700">{error}</p>
             <p className="text-xs text-red-600 mt-0.5">
-              Run <code className="bg-red-100 px-1 py-0.5 rounded">pnpm run backend</code> in a separate terminal to start the API server.
+              Run <code className="bg-red-100 px-1 py-0.5 rounded font-mono">pnpm run backend</code> in your terminal to restore queue operations.
             </p>
           </div>
         </div>
       )}
 
-      {/* Active Campaigns */}
-      {data && data.activeCampaigns.length > 0 && (
-        <div className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
-          <h3 className="text-sm font-semibold text-[#12332a] mb-0.5">Active Campaigns</h3>
-          <p className="text-xs text-[#708a7f] mb-3">Campaigns currently in the dispatch pipeline</p>
+      {/* ─── Impressive 2-Column Responsive Dashboard Layout ───────────── */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* ── LEFT / MAIN CONTENT AREA (8 Cols on XL) ────────────────── */}
+        <div className="space-y-6 xl:col-span-8">
+          {/* Active Campaign Pipelines */}
+          <section className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
+            <div className="flex items-center justify-between border-b border-[#edf3ee] pb-3 mb-4">
+              <div>
+                <h2 className="text-sm font-semibold text-[#12332a]">Active Campaign Pipelines</h2>
+                <p className="text-xs text-[#708a7f]">Real-time execution state and delivery progression</p>
+              </div>
+              <span className="rounded-full bg-[#f0f8f2] px-2.5 py-1 text-[11px] font-semibold text-[#285841]">
+                {data?.activeCampaigns?.length ?? 0} In Progress
+              </span>
+            </div>
 
-          <div className="space-y-3">
-            {data.activeCampaigns.map(c => (
-              <div key={c.id} className="rounded-lg border border-[#edf3ee] p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-[#12332a] truncate">{c.subject}</p>
-                    <div className="mt-0.5 flex items-center gap-2 flex-wrap">
-                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        c.status === 'scheduled' ? 'bg-[#fff8eb] text-[#9a6a1a] border border-[#f5e2b8]' :
-                        c.status === 'processing' ? 'bg-[#e8f6eb] text-[#285841]' :
-                        c.status === 'paused' ? 'bg-gray-100 text-gray-600' :
-                        'bg-[#f0f7f2] text-[#285841]'
-                      }`}>
-                        {c.status === 'processing' && <span className="size-1.5 rounded-full bg-[#2e7d5b] animate-pulse" />}
-                        {c.status.charAt(0).toUpperCase() + c.status.slice(1)}
+            {loading ? (
+              <div className="space-y-3">
+                {[...Array(2)].map((_, i) => (
+                  <div key={i} className="h-20 rounded-lg border border-[#edf3ee] bg-[#fbfdfb] animate-pulse" />
+                ))}
+              </div>
+            ) : data && data.activeCampaigns.length > 0 ? (
+              <div className="space-y-3.5">
+                {data.activeCampaigns.map((c) => (
+                  <div key={c.id} className="rounded-xl border border-[#edf3ee] bg-[#fbfdfb] p-4 transition hover:border-[#d7e8dc]">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold text-[#12332a] truncate">{c.subject}</p>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                              c.status === 'scheduled'
+                                ? 'bg-[#fff8eb] text-[#9a6a1a] border border-[#f5e2b8]'
+                                : c.status === 'processing'
+                                ? 'bg-[#e8f6eb] text-[#285841] border border-[#cfe1d5]'
+                                : 'bg-gray-100 text-gray-600'
+                            }`}
+                          >
+                            {c.status === 'processing' && <span className="size-1.5 rounded-full bg-[#2e7d5b] animate-pulse" />}
+                            {c.status}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-[#708a7f]">
+                          <span className="flex items-center gap-1">
+                            <Clock3 className="size-3 text-[#2e7d5b]" />
+                            Min Delay: <strong className="text-[#12332a]">{c.delay_seconds}s</strong>
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <ShieldCheck className="size-3 text-[#2e7d5b]" />
+                            Sender Ceiling: <strong className="text-[#12332a]">{c.hourly_limit}/hr</strong>
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-sm font-bold text-[#164b38]">{c.jobs_pending}</span>
+                        <p className="text-[10px] text-[#708a7f]">queued</p>
+                      </div>
+                    </div>
+
+                    <ProgressBar value={c.sent_count} max={c.total_recipients} />
+
+                    {c.failed_count > 0 && (
+                      <p className="mt-1.5 text-[11px] font-medium text-amber-700 flex items-center gap-1">
+                        <AlertCircle className="size-3" />
+                        {c.failed_count} delivery attempts failed — scheduled for exponential retry.
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[#cfe1d5] p-6 text-center">
+                <CheckCircle2 className="mx-auto size-7 text-[#2e7d5b] mb-2" />
+                <p className="text-xs font-semibold text-[#12332a]">No active campaigns in queue</p>
+                <p className="text-[11px] text-[#708a7f] mt-0.5">All scheduled outreach jobs have finished dispatching.</p>
+              </div>
+            )}
+          </section>
+
+          {/* Upcoming Scheduled Dispatches */}
+          <section className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
+            <div className="flex items-center justify-between border-b border-[#edf3ee] pb-3 mb-4">
+              <div>
+                <h2 className="text-sm font-semibold text-[#12332a]">Upcoming Scheduled Dispatches</h2>
+                <p className="text-xs text-[#708a7f]">Chronological sequence of next execution triggers</p>
+              </div>
+              <span className="text-[11px] font-semibold text-[#708a7f]">
+                {data?.upcomingJobs?.length ?? 0} Next Up
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="space-y-2.5">
+                {[...Array(3)].map((_, i) => (
+                  <div key={i} className="h-12 rounded-lg border border-[#edf3ee] bg-[#fbfdfb] animate-pulse" />
+                ))}
+              </div>
+            ) : data && data.upcomingJobs.length > 0 ? (
+              <div className="divide-y divide-[#edf3ee] rounded-xl border border-[#edf3ee] overflow-hidden">
+                {data.upcomingJobs.map((job) => (
+                  <div key={job.id} className="flex items-center justify-between p-3.5 hover:bg-[#fbfdfb] transition">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#e8f6eb] text-xs font-bold text-[#164b38]">
+                        {job.recipient_email.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-[#12332a] truncate">{job.recipient_email}</p>
+                        <p className="text-[11px] text-[#708a7f] truncate">{job.campaign_subject}</p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 ml-3">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#fff8eb] px-2.5 py-1 text-[11px] font-semibold text-[#9a6a1a] border border-[#f5e2b8]">
+                        <Clock3 className="size-3" />
+                        {new Date(job.run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
-                      <span className="text-[10px] text-[#708a7f]">{c.delay_seconds}s delay · {c.hourly_limit}/hr limit</span>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-xs font-semibold text-[#12332a]">{c.jobs_pending}</p>
-                    <p className="text-[10px] text-[#708a7f]">jobs pending</p>
-                  </div>
-                </div>
-                <ProgressBar value={c.sent_count} max={c.total_recipients} />
-                {c.failed_count > 0 && (
-                  <p className="mt-1 text-[10px] text-red-500">{c.failed_count} failed · will retry</p>
-                )}
+                ))}
               </div>
-            ))}
-          </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[#cfe1d5] p-7 text-center">
+                <Clock3 className="mx-auto size-7 text-[#829c91] mb-2" />
+                <p className="text-xs font-semibold text-[#12332a]">Queue is currently idle</p>
+                <p className="text-[11px] text-[#708a7f] mt-0.5 mb-3">Compose and schedule a campaign to watch live jobs appear here.</p>
+                <button
+                  type="button"
+                  onClick={onComposeClick}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#164b38] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1f5e47] transition shadow-2xs"
+                >
+                  <Mail className="size-3.5" />
+                  Compose Campaign
+                </button>
+              </div>
+            )}
+          </section>
         </div>
-      )}
 
-      {/* Upcoming Jobs */}
-      <div className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
-        <h3 className="text-sm font-semibold text-[#12332a]">Upcoming Scheduled Dispatches</h3>
-        <p className="text-xs text-[#708a7f] mb-3">Next jobs queued in execution window</p>
+        {/* ── RIGHT / SIDEBAR AREA (4 Cols on XL) ───────────────────── */}
+        <div className="space-y-6 xl:col-span-4">
+          {/* Worker Engine Architecture Card */}
+          <section className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
+            <div className="flex items-center gap-2.5 border-b border-[#edf3ee] pb-3 mb-4">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-[#e8f6eb] text-[#164b38]">
+                <Cpu className="size-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#12332a]">Worker Engine Architecture</h2>
+                <p className="text-xs text-[#708a7f]">Persistent asynchronous queue</p>
+              </div>
+            </div>
 
-        {loading ? (
-          <div className="space-y-2">
-            {[...Array(3)].map((_, i) => (
-              <div key={i} className="h-12 rounded-lg border border-[#edf3ee] bg-[#fbfdfb] animate-pulse" />
-            ))}
-          </div>
-        ) : data && data.upcomingJobs.length > 0 ? (
-          <div className="divide-y divide-[#edf3ee] rounded-lg border border-[#edf3ee] overflow-hidden">
-            {data.upcomingJobs.map(job => (
-              <div key={job.id} className="flex items-center justify-between p-3 text-xs hover:bg-[#fbfdfb]">
-                <div className="flex items-center gap-3 min-w-0">
-                  <Clock3 className="size-4 text-[#9a6a1a] shrink-0" />
-                  <div className="min-w-0">
-                    <p className="font-semibold text-[#12332a] truncate">{job.recipient_email}</p>
-                    <p className="text-[11px] text-[#708a7f] truncate max-w-xs">{job.campaign_subject}</p>
-                  </div>
-                </div>
-                <span className="ml-2 shrink-0 rounded-full bg-[#fff8eb] px-2 py-0.5 text-[10px] font-medium text-[#9a6a1a] border border-[#f5e2b8]">
-                  {new Date(job.run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[#708a7f]">Engine Type</span>
+                <span className="font-semibold text-[#164b38]">BullMQ v6 + Redis 7</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[#708a7f]">Worker Concurrency</span>
+                <span className="font-semibold text-[#12332a]">
+                  {data?.workerStatus?.maxConcurrency ?? 5} Parallel Workers
                 </span>
               </div>
-            ))}
-          </div>
-        ) : !loading ? (
-          <div className="rounded-lg border border-dashed border-[#cfe1d5] p-6 text-center">
-            <Clock3 className="mx-auto size-6 text-[#829c91]" />
-            <p className="mt-2 text-xs font-medium text-[#12332a]">Queue is currently idle</p>
-            <p className="mt-0.5 text-[11px] text-[#708a7f]">No pending jobs. Schedule a campaign to see activity here.</p>
-            <button
-              type="button"
-              onClick={onComposeClick}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#164b38] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1f5e47] transition"
-            >
-              <Mail className="size-3.5" />
-              Compose Campaign
-            </button>
-          </div>
-        ) : null}
-      </div>
+              <div className="flex items-center justify-between rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[#708a7f]">Retry Strategy</span>
+                <span className="font-semibold text-[#12332a]">Exponential (3 tries)</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[#708a7f]">State Persistence</span>
+                <span className="font-semibold text-[#285841]">PostgreSQL + Redis</span>
+              </div>
+            </div>
+          </section>
 
-      {/* Worker Config */}
-      {data && (
-        <div className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
-          <h3 className="text-sm font-semibold text-[#12332a] mb-3">Worker Configuration</h3>
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3 text-center">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#708a7f]">Poll Interval</p>
-              <p className="mt-1 text-base font-semibold text-[#12332a]">{data.workerStatus.pollIntervalSeconds}s</p>
+          {/* Rate Limiting & Zero-Drop Rescheduling */}
+          <section className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
+            <div className="flex items-center gap-2.5 border-b border-[#edf3ee] pb-3 mb-4">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-[#e8f6eb] text-[#164b38]">
+                <ShieldCheck className="size-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#12332a]">Rate Limit & Idempotency</h2>
+                <p className="text-xs text-[#708a7f]">Multi-worker coordination</p>
+              </div>
             </div>
-            <div className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3 text-center">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#708a7f]">Concurrency</p>
-              <p className="mt-1 text-base font-semibold text-[#12332a]">{data.workerStatus.maxConcurrency} jobs</p>
+
+            <div className="space-y-2.5 text-xs text-[#5c7a6e]">
+              <div className="rounded-lg bg-[#f8faf8] border border-[#edf3ee] p-3 space-y-1.5">
+                <p className="font-semibold text-[#12332a] text-[11px] uppercase tracking-wider">Per-Sender Ceiling</p>
+                <p className="text-[11px] leading-relaxed text-[#708a7f]">
+                  Atomic Redis <code className="bg-[#edf3ee] px-1 rounded text-[#164b38]">INCR</code> pipeline tracks sends across any number of workers.
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-[#f8faf8] border border-[#edf3ee] p-3 space-y-1.5">
+                <p className="font-semibold text-[#12332a] text-[11px] uppercase tracking-wider">Zero-Drop Rescheduling</p>
+                <p className="text-[11px] leading-relaxed text-[#708a7f]">
+                  Jobs reaching sender limits are moved to the next clock hour window instead of being marked failed or dropped.
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-[#f8faf8] border border-[#edf3ee] p-3 space-y-1.5">
+                <p className="font-semibold text-[#12332a] text-[11px] uppercase tracking-wider">Idempotency Keys</p>
+                <p className="text-[11px] leading-relaxed text-[#708a7f]">
+                  Each job is locked with deterministic key <code className="bg-[#edf3ee] px-1 rounded text-[#164b38]">email_&lt;id&gt;</code> to prevent duplicate sends.
+                </p>
+              </div>
             </div>
-            <div className="rounded-lg border border-[#edf3ee] bg-[#fbfdfb] p-3 text-center">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#708a7f]">Health</p>
-              <p className="mt-1 text-base font-semibold text-[#2e7d5b]">Operational</p>
+          </section>
+
+          {/* Infrastructure Topology */}
+          <section className="rounded-xl border border-[#e2ebe5] bg-white p-5 shadow-2xs">
+            <div className="flex items-center gap-2.5 border-b border-[#edf3ee] pb-3 mb-4">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-[#e8f6eb] text-[#164b38]">
+                <Database className="size-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#12332a]">Service Topology</h2>
+                <p className="text-xs text-[#708a7f]">Active communication ports</p>
+              </div>
             </div>
-          </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[10px] text-[#708a7f] uppercase font-semibold">API Server</span>
+                <p className="font-bold text-[#164b38] mt-0.5">Port 5000</p>
+              </div>
+              <div className="rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[10px] text-[#708a7f] uppercase font-semibold">Redis Queue</span>
+                <p className="font-bold text-[#164b38] mt-0.5">Port 6379</p>
+              </div>
+              <div className="rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[10px] text-[#708a7f] uppercase font-semibold">Postgres DB</span>
+                <p className="font-bold text-[#164b38] mt-0.5">Port 5432</p>
+              </div>
+              <div className="rounded-lg border border-[#edf3ee] p-2.5 bg-[#fbfdfb]">
+                <span className="text-[10px] text-[#708a7f] uppercase font-semibold">Web Client</span>
+                <p className="font-bold text-[#164b38] mt-0.5">Port 3000</p>
+              </div>
+            </div>
+          </section>
         </div>
-      )}
+      </div>
     </div>
   )
 }

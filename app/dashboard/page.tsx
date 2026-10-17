@@ -255,7 +255,7 @@ function DashboardContent() {
 
         {/* Main content */}
         <main className="flex-1 overflow-x-hidden p-5 sm:p-7 lg:p-9">
-          <div className="mx-auto max-w-6xl">
+          <div className="w-full max-w-[1480px] mx-auto">
             {section === 'Queue monitor' ? (
               <QueueMonitor onComposeClick={() => setComposeOpen(true)} />
             ) : section === 'Settings' ? (
