@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import {
   ArrowRight,
   BarChart3,
@@ -63,10 +64,29 @@ export function ReachInboxLanding() {
           <button onClick={() => scrollTo('how-it-works')} className="rounded-full px-4 py-2 transition-colors hover:bg-[#f3f9f4] hover:text-[#164b38]">How it works</button>
         </nav>
         <div className="ml-auto flex items-center gap-2">
-          <a href="/login" className="hidden shrink-0 rounded-full bg-[#164b38] px-4 py-2.5 text-[13px] font-semibold text-white transition-transform hover:-translate-y-0.5 sm:inline-flex sm:items-center">Get started <ArrowRight className="ml-1 inline size-3.5" /></a>
+          <Link
+            href="/login"
+            className="hidden text-[13px] font-semibold text-[#164b38] transition hover:text-[#205d46] sm:inline-flex px-3 py-2"
+          >
+            Sign In
+          </Link>
+          <Link
+            href="/signup"
+            className="hidden shrink-0 rounded-full bg-[#164b38] px-4 py-2 text-[13px] font-semibold text-white transition-transform hover:-translate-y-0.5 sm:inline-flex sm:items-center"
+          >
+            Get started <ArrowRight className="ml-1 inline size-3.5" />
+          </Link>
           <button className="rounded-full p-2 md:hidden" onClick={() => setMenuOpen(!menuOpen)} aria-label={menuOpen ? 'Close menu' : 'Open menu'}>{menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}</button>
         </div>
-        {menuOpen && <div className="absolute right-5 top-16 flex w-52 flex-col gap-1 rounded-3xl border border-[#dbe9df] bg-white dark:bg-[#14271f] p-3 shadow-lg md:hidden"><button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('home')}>Home</button><button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('features')}>Features</button><button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('how-it-works')}>How it works</button><a href="/login" className="rounded-2xl bg-[#164b38] px-4 py-3 text-left text-sm font-semibold text-white">Get started</a></div>}
+        {menuOpen && (
+          <div className="absolute right-5 top-16 flex w-52 flex-col gap-1 rounded-3xl border border-[#dbe9df] bg-white dark:bg-[#14271f] p-3 shadow-lg md:hidden">
+            <button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('home')}>Home</button>
+            <button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('features')}>Features</button>
+            <button className="rounded-2xl px-4 py-3 text-left text-sm hover:bg-[#eff9f2]" onClick={() => scrollTo('how-it-works')}>How it works</button>
+            <Link href="/login" className="rounded-2xl px-4 py-3 text-left text-sm font-semibold text-[#164b38] hover:bg-[#eff9f2]">Sign in</Link>
+            <Link href="/signup" className="rounded-2xl bg-[#164b38] px-4 py-3 text-left text-sm font-semibold text-white">Get started</Link>
+          </div>
+        )}
       </header>
 
       <section id="home" className="relative z-10 mx-auto max-w-6xl px-5 pb-24 pt-20 text-center sm:px-8 sm:pt-28 lg:px-12 lg:pt-36">
@@ -84,7 +104,7 @@ export function ReachInboxLanding() {
 
       <section id="how-it-works" className="relative z-10 px-5 py-24 sm:px-8 lg:px-12"><div className="mx-auto grid max-w-6xl gap-14 lg:grid-cols-[0.8fr_1.2fr] lg:items-center"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-[#65a67e]">A better way to send</p><h2 className="mt-4 text-4xl font-semibold tracking-[-0.05em] text-[#163f30] sm:text-5xl dark:text-[#e2f4e8]">Simple by design.<br />Powerful by default.</h2><p className="mt-5 max-w-md text-sm leading-7 text-[#789186]">No complicated sequences or mysterious settings. Just a clear path from idea to inbox.</p></div><div className="flex flex-col">{steps.map((step, index) => <div key={step.number} className="flex gap-5 border-b border-[#dcebe0] py-6 first:pt-0 last:border-0"><span className="text-sm font-semibold text-[#8bc8a0]">{step.number}</span><div><h3 className="font-semibold text-[#244f3c]">{step.title}</h3><p className="mt-1 text-sm text-[#789186]">{step.description}</p></div><ChevronDown className={`ml-auto mt-1 size-4 text-[#b8d8c1] ${index === steps.length - 1 ? 'hidden' : ''}`} /></div>)}</div></div></section>
 
-      <section id="get-started" className="relative z-10 px-5 pb-24 sm:px-8 lg:px-12"><div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[32px] bg-[#164b38] px-7 py-10 text-white sm:px-12 sm:py-14 md:flex-row md:items-center"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-[#a4dcb7]">Your inbox, your rhythm</p><h2 className="mt-3 max-w-lg text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Make every send feel intentional.</h2></div><a href="/login" className="shrink-0 rounded-full bg-[#b8f0cc] px-6 py-3.5 text-sm font-semibold text-[#164b38] transition-transform hover:-translate-y-1">Get ReachInbox <ArrowRight className="ml-1.5 inline size-4" /></a></div></section>
+      <section id="get-started" className="relative z-10 px-5 pb-24 sm:px-8 lg:px-12"><div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-8 rounded-[32px] bg-[#164b38] px-7 py-10 text-white sm:px-12 sm:py-14 md:flex-row md:items-center"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-[#a4dcb7]">Your inbox, your rhythm</p><h2 className="mt-3 max-w-lg text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Make every send feel intentional.</h2></div><Link href="/signup" className="shrink-0 rounded-full bg-[#b8f0cc] px-6 py-3.5 text-sm font-semibold text-[#164b38] transition-transform hover:-translate-y-1">Get ReachInbox <ArrowRight className="ml-1.5 inline size-4" /></Link></div></section>
 
       <footer className="border-t border-[#e0ece3] px-5 py-7 sm:px-8 lg:px-12"><div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 text-xs text-[#82988b] sm:flex-row"><div className="flex items-center gap-2 font-semibold text-[#315f4c]"><span className="flex size-6 items-center justify-center rounded-full bg-[#c9efd4]"><Inbox className="size-3" /></span> ReachInbox</div><p>Thoughtful outreach, on autopilot.</p><p>© 2024 ReachInbox</p></div></footer>
 
