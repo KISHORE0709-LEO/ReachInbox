@@ -12,9 +12,9 @@
 ![Groq AI](https://img.shields.io/badge/Groq%20AI-F55036?style=for-the-badge&logo=fastapi&logoColor=white)
 ![Gemini AI](https://img.shields.io/badge/Google%20Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)
 
-**A high-reliability, enterprise-grade cold outreach platform featuring distributed queue pacing, Gmail-style Smart Compose powered by Groq & Gemini AI, real-time Elasticsearch indexing, and persistent email starring.**
+**An enterprise-grade, high-reliability cold outreach platform featuring distributed queue pacing, Gmail-style Smart Compose powered by Groq & Gemini AI, real-time Elasticsearch indexing, atomic concurrency control, and persistent email starring.**
 
-[Quickstart](#-quickstart-guide) • [System Architecture](#-system-architecture) • [Smart Compose AI](#-smart-compose-assistant-ai--grammar) • [Star Emails](#-star-emails-system) • [Rate Limiter & Worker Engine](#-precision-scheduling--rate-limiting) • [API Reference](#-api-endpoints-reference) • [Verification Tests](#-verification--audit-tests)
+[Quickstart](#-quickstart-guide) • [Architecture](#-system-architecture) • [Scheduling & Delay Pacing](#-scheduling-minimum-delay--rate-limiting) • [Feature Checklists](#-feature-checklists) • [Smart Compose AI](#-smart-compose-assistant-ai--grammar) • [Star Emails](#-star-emails-system) • [Slack Integration](#-slack-integration--graceful-fallback) • [API Reference](#-api-endpoints-reference) • [Verification Tests](#-verification--audit-tests) • [Known Limitations](#-known-limitations)
 
 </div>
 
@@ -26,13 +26,14 @@
 | :--- | :--- | :--- |
 | **⭐ Star Emails** | PostgreSQL `campaigns.is_starred` + Optimistic UI | Clickable Gmail-style star icon, persistent across refreshes/restarts, dedicated Starred folder & filter tabs. |
 | **🤖 Smart Compose Assistant** | Groq (Llama 3.3/3.1) + Gemini AI + LanguageTool | Gmail-style inline ghost text, <kbd>Tab</kbd> acceptance, <kbd>Esc</kbd> dismissal, real grammar/spelling/clarity fixes & 1-click AI rephrasing. |
-| **⏱️ Deterministic Scheduler** | BullMQ Delayed Jobs + In-place wait | Calculated mathematical delay per recipient: $\text{run\_at}_i = \text{start} + (i \times \text{delay})$. Survives server crashes. |
-| **🛡️ Distributed Rate Limiter** | Redis Atomic Counter (`INCR` + 3600s TTL) | Enforces hourly limits per sender; automatically rolls excess jobs to the next hour with zero dropped emails. |
-| **🔒 Minimum Delay Spacing** | Redis Sender Timestamp tracker | Guarantees exact spacing between consecutive emails from the same sender, preventing spam-filter penalties. |
+| **⏱️ Deterministic Scheduler** | BullMQ Delayed Jobs + PostgreSQL `email_jobs` | Exact mathematical start time calculation per recipient: $\text{run\_at}_i = \text{start} + (i \times \text{delay})$. Survives server crashes. |
+| **🔒 Concurrency & Delay Pacing** | Atomic Redis Lua Script + BullMQ `moveToDelayed` | Guarantees exact minimum spacing between consecutive sends for the same sender across concurrent workers without blocking sleeps or lock errors. |
+| **🛡️ Distributed Rate Limiter** | Redis Atomic Counter (`INCR` + 3600s TTL) | Enforces hourly limits per sender; automatically rolls excess jobs to the next hour window with zero dropped emails. |
+| **📊 Accurate Progress Tracking** | Correlated SQL Subqueries + Live Polling | Dashboard counts reflect true persisted PostgreSQL recipient records (`sent`/`failed`), preventing inflated counts or false completions. |
 | **🔍 Real-Time Search** | Elasticsearch 8.15 cluster + PostgreSQL fallback | Instant fuzzy search across campaign subjects, bodies, recipient emails, and delivery statuses. |
-| **📊 Queue Monitor & Bull Board** | Bull Board UI mounted at `/admin/queues` | Live telemetry strip, worker concurrency monitor, active/delayed/completed counters, and manual retry controls. |
+| **📈 Queue Monitor & Bull Board** | Bull Board UI mounted at `/admin/queues` | Live telemetry strip, worker concurrency monitor, active/delayed/completed counters, and manual retry controls. |
 | **📬 Reliable Email Dispatch** | Nodemailer + Ethereal SMTP / Production SMTP | Zero-config automatic sandbox preview URLs for local testing; custom SMTP support for SendGrid, SES, Mailgun. |
-| **💬 Slack Alerting** | Slack OAuth 2.0 + Incoming Webhook service | Automated notification dispatches when senders reach their configured hourly quota. |
+| **💬 Slack Alerting** | Slack OAuth 2.0 + Incoming Webhook service | Automated notification dispatches when senders reach their configured hourly quota, with graceful offline handling. |
 
 ---
 
@@ -41,14 +42,14 @@
 ```mermaid
 flowchart TB
     subgraph Frontend["🖥️ FRONTEND WORKSPACE (Next.js 16 + Tailwind CSS)"]
-        UI["Unified Outreach Dashboard\n• Scheduled / Sent / Failed / Starred Views\n• Real-Time Metrics & Contextual Search"]
+        UI["Unified Outreach Dashboard\n• Scheduled / Sent / Failed / Starred Views\n• Real-Time Progress Polling (3.5s)\n• Contextual Elasticsearch Search"]
         AuthUI["Firebase Auth\n• Google OAuth 2.0\n• Session Token Refresh"]
-        ComposeUI["Smart Compose Modal\n• Inline Ghost Text Editor\n• CSV / TXT Recipient Parser\n• Date & 12h/24h Time Picker"]
+        ComposeUI["Smart Compose Modal\n• Inline Ghost Text Editor\n• CSV / TXT Recipient Parser\n• 60-Minute Picker & Custom Interval Units"]
     end
 
     subgraph Backend["⚙️ BACKEND API & WORKER ENGINE (Express.js :5000)"]
         AuthMid["Auth Middleware\nFirebase Admin SDK Verification"]
-        CampCtrl["Campaign Controller\n• CRUD & Uploads\n• Star Toggle Endpoint"]
+        CampCtrl["Campaign Controller\n• CRUD & Uploads\n• Star Toggle Endpoint\n• Correlated Progress SQL"]
         SearchCtrl["Search Controller\nElasticsearch Engine"]
         QueueCtrl["Queue Controller\nBull Board (/admin/queues)"]
         SlackCtrl["Slack OAuth & Webhooks"]
@@ -61,13 +62,13 @@ flowchart TB
 
         subgraph WorkerEngine["⚡ Distributed Queue Manager & Workers"]
             QueueMgr["BullMQ Queue (email-queue)\n• Deterministic Job IDs (email_<id>)\n• Worker Concurrency = 5"]
-            Limiter["Rate Limit & Delay Engine\n• Minimum Delay: lastsend:sender:<email>\n• Hourly Cap: ratelimit:sender:<email>:<hour>"]
+            Limiter["Rate Limit & Delay Engine\n• Redis Lua In-Flight Lock\n• Atomic Timestamp Pacing\n• Safe moveToDelayed Rescheduling"]
         end
     end
 
     subgraph DataStorage["🗄️ PERSISTENCE & DATA SERVICES"]
-        PG[("🐘 PostgreSQL 16\n• users\n• campaigns (is_starred)\n• recipients\n• email_jobs\n• sender_profiles\n• slack_integrations\n• audit_events")]
-        RD[("🔴 Redis 7 Broker\n• bull:email-queue:*\n• Atomic INCR Rate Keys\n• Delay Timestamps")]
+        PG[("🐘 PostgreSQL 16\n• users\n• campaigns (is_starred)\n• recipients (status, sent_at)\n• email_jobs (run_at, status)\n• sender_profiles\n• slack_integrations\n• audit_events")]
+        RD[("🔴 Redis 7 Broker\n• bull:email-queue:*\n• Atomic Lua Slot Keys\n• Hourly Rate Counters")]
         ES[("🔎 Elasticsearch 8.15\nreachinbox-campaigns Index")]
     end
 
@@ -92,115 +93,73 @@ flowchart TB
 
 ---
 
-## 🧠 Smart Compose Assistant (AI & Grammar)
+## ⏱️ Scheduling, Minimum Delay & Rate Limiting
 
-ReachInbox includes a **Gmail-style inline writing assistant** built directly into the Compose Campaign message body editor. It blends real-time grammar checking with high-speed LLM inference.
+### 1. Mathematical Delay Scheduling
+When scheduling a campaign with $N$ recipients, the delivery time for recipient $i$ ($0 \le i < N$) is calculated deterministically:
+$$\text{run\_at}_i = \text{scheduled\_at} + (i \times \text{delay\_seconds})$$
+- Each recipient record is stored in PostgreSQL with its calculated `run_at` timestamp.
+- Each BullMQ job is assigned a deterministic idempotency ID: `email_<recipient_id>`.
+- If the server restarts, any pending jobs in the PostgreSQL `email_jobs` table are safely recovered and re-enqueued with remaining delay without creating duplicates.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as ✍️ User (Typing)
-    participant Editor as 📝 Smart Compose Editor
-    participant API as 🚀 Express API (:5000)
-    participant Engine as 🧠 Smart Compose Service
-    participant LT as 📘 LanguageTool API
-    participant AI as ⚡ Groq / Gemini AI
+### 2. Atomic Minimum Send Delay Pacing
+To prevent spam penalties and enforce strict spacing between consecutive emails from the same sender across multiple concurrent workers (worker concurrency = 5):
+1. **Atomic Lua Reservation**: Before dispatching, the worker runs an atomic Redis Lua script (`acquireSenderDispatchSlot`) checking both an in-flight execution lock and the sender's `lastsend` timestamp.
+2. **Safe Rescheduling via BullMQ**: If another worker is actively transmitting or the required delay has not elapsed, the script calculates the exact remaining `waitMs`.
+3. The worker invokes `await job.moveToDelayed(Date.now() + waitMs, token)` and throws BullMQ's native `DelayedError`. This moves the job back into BullMQ's delayed state **without holding active worker locks, avoiding lock timeouts, and without blocking sleeps**.
+4. Upon successful SMTP dispatch, `releaseSenderDispatchSlot` updates the `lastsend` key to the completion timestamp and clears the lock.
 
-    User->>Editor: Types message (e.g., "Looking forward to hearing ")
-    Editor->>Editor: 400ms Debounce Timer
-    Editor->>API: POST /api/writing-assistant { text, cursorPosition }
-    API->>Engine: getWritingSuggestions(text, pos)
-    
-    par Parallel Language & AI Inspection
-        Engine->>LT: Check grammar, spelling, conciseness
-        LT-->>Engine: Grammar & spelling fixes (e.g., "teh" -> "the", "has" -> "have")
-    and
-        Engine->>AI: Predict natural professional continuation
-        AI-->>Engine: Ghost continuation (e.g., "from you soon.")
-    end
-
-    Engine-->>API: { activeGhost, suggestions, provider }
-    API-->>Editor: Render suggestions
-    Editor->>Editor: Render inline faint gray ghost text: "from you soon. [Tab]"
-
-    alt User accepts suggestion
-        User->>Editor: Presses [Tab]
-        Editor->>Editor: Inserts suggestion, positions caret at end, clears ghost
-    else User dismisses suggestion
-        User->>Editor: Presses [Esc] or continues typing
-        Editor->>Editor: Immediately dismisses ghost without altering text
-    end
-```
-
-### Key Capabilities:
-1. **Gmail-Style Ghost Overlay**: Dual-layer synchronized mirror renders ghost completions seamlessly beside the caret.
-2. **Tab Key Acceptance**: Pressing <kbd>Tab</kbd> accepts the active suggestion immediately. When no suggestion is active, <kbd>Tab</kbd> retains standard browser focus navigation to the next field.
-3. **Typing & Escape Dismissal**: The user's original text is **never changed automatically**. Typing continues uninterrupted or pressing <kbd>Esc</kbd> clears the suggestion.
-4. **Real Writing Engine**:
-   - **LanguageTool API** detects subject-verb agreement errors, wrong articles, typos, and style issues.
-   - **Groq AI (`llama-3.1-8b-instant` / `llama-3.3-70b-versatile`)** provides sub-150ms next-phrase predictions.
-   - **Google Gemini AI (`gemini-1.5-flash`)** provides generative continuation.
-5. **1-Click AI Polish & Rephrasing**: Includes quick tone transformation buttons:
-   - 👔 **Professional**: Executive-ready cold outreach phrasing.
-   - ⚡ **Concise**: Shortens text by 30-50% while preserving personalization tokens (`{{first_name}}`, `{{company}}`).
-   - 😊 **Friendly**: Warm, personable, and approachable tone.
+### 3. Hourly Rate Limiting & Zero-Drop Rollover
+- Configurable per-sender hourly limit (default: 40 emails/hour, customizable up to 200).
+- Backed by atomic Redis sliding counter: `ratelimit:sender:<email>:<YYYYMMDDHH>`.
+- When a sender hits their limit:
+  - The job is postponed to the start of the next hour window via `moveToDelayed`.
+  - A notification alert is dispatched to any connected Slack channel.
+  - Zero emails are dropped.
 
 ---
 
-## ⭐ Star Emails System
+## ✅ Feature Checklists
 
-```mermaid
-stateDiagram-v2
-    [*] --> Scheduled: Campaign Created
-    Scheduled --> Processing: Worker awakens at run_at
-    Processing --> Sent: SMTP dispatch verified
-    Processing --> Failed: Invalid address / bounce
+### Backend Engineering Checklist
+- [x] **Firebase Admin Authentication**: ID token verification middleware with user extraction and dev mock fallback.
+- [x] **PostgreSQL Relational Schema**: 7 relational tables (`users`, `campaigns`, `recipients`, `email_jobs`, `sender_profiles`, `slack_integrations`, `audit_events`) with indexes and foreign keys.
+- [x] **Recipient Status Persistence**: Individual recipient status tracked in PostgreSQL (`queued`, `sent`, `failed`) with exact `sent_at` timestamps.
+- [x] **Accurate Campaign Progress Aggregation**: Correlated SQL subqueries (`WHERE r.campaign_id = campaigns.id`) calculate true `actual_sent` counts directly from the `recipients` table. BullMQ completion alone is never assumed to be delivery.
+- [x] **Idempotency & Duplicate Prevention**: Unique deterministic BullMQ job IDs (`email_<recipient_id>`). In-flight verification in PostgreSQL prevents duplicate sends on retries.
+- [x] **Atomic Minimum Delay Enforcement**: Redis Lua scripts ensure consecutive sends from the same sender respect $\ge 5$s (or custom seconds/minutes) spacing across all concurrent workers.
+- [x] **Safe BullMQ Rescheduling**: Rescheduling handled cleanly via `job.moveToDelayed()` and `DelayedError`—no blocking sleeps, no lock loss.
+- [x] **Hourly Rate Limiter**: Redis atomic window tracking with zero-drop rollover to the next hour.
+- [x] **Worker Concurrency**: 5 concurrent BullMQ workers safely orchestrated without race conditions.
+- [x] **Ethereal & Production SMTP**: Automatic Ethereal test account generation and live preview URL capture.
+- [x] **Elasticsearch Full-Text Engine**: Campaign subjects, bodies, recipients, and statuses indexed in Elasticsearch 8.15 with PostgreSQL fallback.
+- [x] **Bull Board Telemetry**: Web monitoring dashboard mounted at `/admin/queues`.
+- [x] **Slack OAuth & Webhooks**: Slack OAuth 2.0 flow with rate limit alerts and graceful offline fallback.
+- [x] **Smart Compose Backend Engine**: Multi-tier writing assistant combining LanguageTool, Groq (Llama 3.3/3.1), and Google Gemini Flash.
 
-    state "⭐ Starred State (Orthogonal Flag)" as StarredState {
-        Unstarred --> Starred: Click Star Icon (PATCH /api/campaigns/:id/star)
-        Starred --> Unstarred: Click Star Icon (is_starred = false)
-    }
-
-    note right of StarredState
-        • Persisted in PostgreSQL campaigns.is_starred
-        • Dedicated index: idx_campaigns_starred
-        • Does NOT modify delivery status
-        • Survives refreshes, logouts & restarts
-    end note
-```
-
-- **Interactive Star Icon**: Rendered beside every campaign row in Scheduled, Sent, and Failed views.
-- **Database Persistence**: Updates `campaigns.is_starred = TRUE/FALSE` in PostgreSQL.
-- **Dedicated Starred Views**:
-  - **Sidebar Section**: Quick access to all starred campaigns with live counter badge.
-  - **Filter Tabs**: Toggle between **All**, **Today**, and **Starred ⭐** directly within Scheduled and Sent views.
-- **Delivery Independence**: Starring an email has zero impact on worker dispatch, delivery timing, or rate limits.
-
----
-
-## ⏱️ Precision Scheduling & Rate Limiting
-
-```mermaid
-flowchart TD
-    Start([Campaign Scheduled with N Recipients]) --> CalcDelay["Calculate run_at for each recipient i:\nrun_at = scheduled_at + (i * delay_seconds)"]
-    CalcDelay --> DBWrite["1. Atomic Write to PostgreSQL\n• campaigns table\n• recipients table\n• email_jobs table"]
-    DBWrite --> QueueAdd["2. Register Delayed Job in BullMQ\n• Job ID: email_<recipient_id>\n• delay = run_at - now()"]
-    
-    QueueAdd --> WorkerWake["BullMQ Worker awakens when delay expires"]
-    WorkerWake --> MinDelayCheck{"Has minimum delay passed\nsince sender's last dispatch?\n(Redis lastsend:sender:<email>)"}
-    
-    MinDelayCheck -- "No (waitMs remaining)" --> InPlaceWait["Wait in-place (await setTimeout)\nKeeps job lock active & prevents lock expiration"]
-    InPlaceWait --> HourlyCheck
-    MinDelayCheck -- "Yes" --> HourlyCheck{"Hourly limit reached?\nAtomic Redis INCR on\nratelimit:sender:<email>:<hour>"}
-    
-    HourlyCheck -- "Limit Exceeded" --> Reschedule["1. Zero-Drop Rollover: Postpone to next clock-hour window\n2. Send Alert to connected Slack Workspace"]
-    HourlyCheck -- "Within Limit" --> Personalize["Personalize Email Template\n• {{first_name}} -> First Name\n• {{company}} -> Company Name\n• {{email}} -> Recipient Email"]
-    
-    Personalize --> SMTPDispatch["Send via SMTP Transport\n(Ethereal Test Mailbox or Production SMTP)"]
-    SMTPDispatch --> DBUpdate["Update Records in PostgreSQL:\n• recipients.status = 'sent'\n• campaigns.sent_count += 1\n• audit_events logged"]
-    DBUpdate --> ESIndex["Sync Updated Status to Elasticsearch Engine"]
-    ESIndex --> Finish([Job Completed Successfully])
-```
+### Frontend Engineering Checklist
+- [x] **Firebase Client Auth**: Google OAuth 2.0 and Email/Password authentication with persistent session state.
+- [x] **Unified Outreach Dashboard**: Scheduled, Sent, Starred, and Failed folders with live metric counts.
+- [x] **Real-Time Progress Polling**: Dynamic background polling (3.5s interval for active campaigns) updating `X/Y sent` progress counters in real time.
+- [x] **Star Emails System**: Clickable Gmail-style star icon, optimistic UI updates, persistent in PostgreSQL (`campaigns.is_starred`), dedicated Starred filter and sidebar badge.
+- [x] **Gmail-Style Smart Compose Assistant**:
+  - Dual-layer synchronized inline ghost text.
+  - <kbd>Tab</kbd> acceptance inserting suggestion and moving caret to end.
+  - Normal <kbd>Tab</kbd> focus traversal when no suggestion is active.
+  - Typing or <kbd>Esc</kbd> dismisses suggestion without altering user text.
+  - LanguageTool grammar and spelling error badges.
+  - 1-Click AI tone transformations: Professional, Concise, Friendly.
+- [x] **Compose Campaign Modal**:
+  - Multi-step wizard (Compose → Review & Schedule).
+  - Recipient input via text or drag-and-drop file upload.
+  - Support for CSV and TXT formats with header mapping (`email`, `first_name`, `company`) and deduplication.
+  - Template personalization token preview (`{{first_name}}`, `{{company}}`).
+  - 60-Minute Start Time Selector (00 to 59) with 12h (AM/PM) and 24h modes.
+  - Editable Send Interval presets (`5s`, `1m`, `2m`, `3m`, `5m`, `10m`) and custom input with `min`/`sec` unit selector.
+  - Configurable Hourly Rate Limit (1 to 200).
+- [x] **Campaign & Recipient Detail Modal**:
+  - Full recipient list with status pills (`Sent`, `Scheduled`, `Failed`).
+  - Individual delivery timestamps and direct clickable Ethereal preview links.
 
 ---
 
@@ -208,24 +167,41 @@ flowchart TD
 
 ### Prerequisites
 - **Node.js**: v20 or higher
-- **pnpm**: v12 or higher (`npm install -g pnpm`)
+- **pnpm**: v10 or higher (`npm install -g pnpm`)
 - **Docker Desktop** (for PostgreSQL, Redis, and Elasticsearch)
 
 ---
 
 ### Step 1: Clone and Install Dependencies
+
+**Bash (Linux/macOS):**
 ```bash
 git clone https://github.com/KISHORE0709-LEO/ReachInbox.git
 cd ReachInbox
 pnpm install
 ```
 
+**PowerShell (Windows):**
+```powershell
+git clone https://github.com/KISHORE0709-LEO/ReachInbox.git
+Set-Location ReachInbox
+pnpm install
+```
+
 ---
 
 ### Step 2: Configure Environment Variables
-Copy `.env.example` to `.env.local`:
+
+Copy the template file to `.env.local`:
+
+**Bash:**
 ```bash
 cp .env.example .env.local
+```
+
+**PowerShell:**
+```powershell
+Copy-Item .env.example .env.local
 ```
 
 Populate your `.env.local` settings:
@@ -249,7 +225,7 @@ PG_HOST=127.0.0.1
 PG_PORT=5432
 PG_DB=reachinbox_db
 PG_USER=postgres
-PG_PASSWORD=your_postgres_password
+PG_PASSWORD=postgres
 
 # ─── Redis & Distributed Queue ───────────────────────────────────────────────
 REDIS_URL=redis://127.0.0.1:6379
@@ -274,19 +250,23 @@ SLACK_CLIENT_SECRET=your_slack_app_client_secret
 SLACK_REDIRECT_URI=http://localhost:5000/api/slack/callback
 ```
 
+> [!NOTE]
+> **Ethereal Mail**: If `SMTP_USER` and `SMTP_PASS` are left empty, ReachInbox automatically creates a test account with Ethereal Email on the fly. Live preview links are printed to the backend console and clickable in the Campaign Details modal!
+
 ---
 
 ### Step 3: Start Infrastructure with Docker
-Launch PostgreSQL, Redis, and Elasticsearch containers with a single command:
+
+**Bash & PowerShell:**
 ```powershell
 docker compose up -d
 ```
 
-Verify all three containers are healthy:
+Verify the three containers are running:
 ```powershell
 docker ps
 ```
-You will see:
+You should see:
 * `reachinbox_postgres` (Port 5432)
 * `reachinbox_redis` (Port 6379)
 * `reachinbox_elasticsearch` (Port 9200)
@@ -294,24 +274,50 @@ You will see:
 ---
 
 ### Step 4: Start the Backend Service
+
 In your first terminal:
 ```powershell
 pnpm run backend
 ```
-The server will automatically:
+The server will:
 1. Connect to Redis & Elasticsearch.
-2. Execute idempotent PostgreSQL migrations (`users`, `campaigns`, `recipients`, `email_jobs`, `slack_integrations`, `audit_events`).
+2. Automatically run PostgreSQL schema migrations (`users`, `campaigns`, `recipients`, `email_jobs`, `sender_profiles`, `slack_integrations`, `audit_events`).
 3. Launch the BullMQ worker engine with concurrency of 5.
 4. Mount the live **Bull Board** monitor at `http://localhost:5000/admin/queues`.
 
 ---
 
 ### Step 5: Start the Frontend Application
+
 In your second terminal:
 ```powershell
 pnpm run dev
 ```
-Open **http://localhost:3000** in your browser. Sign in using Google OAuth 2.0 or email credentials.
+Open **http://localhost:3000** in your browser. Sign in using Google OAuth 2.0 or test credentials.
+
+---
+
+## 💬 Slack Integration & Graceful Fallback
+
+ReachInbox supports notifying your team in Slack when a sender hits their configured hourly quota.
+
+### Setting Up Slack OAuth
+1. Go to the [Slack API Dashboard](https://api.slack.com/apps) and create a new App.
+2. Under **OAuth & Permissions**, add the Redirect URL:
+   `http://localhost:5000/api/slack/callback`
+3. Add Bot Token Scopes: `chat:write` and `incoming-webhook`.
+4. Copy your **Client ID** and **Client Secret** into `.env.local`:
+   ```env
+   SLACK_CLIENT_ID=your_client_id
+   SLACK_CLIENT_SECRET=your_client_secret
+   SLACK_REDIRECT_URI=http://localhost:5000/api/slack/callback
+   ```
+5. In the ReachInbox dashboard, navigate to **Settings → Integrations** and click **Connect Slack**.
+
+### Graceful Disconnected Behavior
+If Slack is **not configured** or disconnected:
+- ReachInbox logs an informative note: `[Slack] No active webhook configured; skipping alert`.
+- The rate limiter continues normal execution, rolling delayed jobs to the next hour with zero errors or unhandled exceptions.
 
 ---
 
@@ -319,7 +325,32 @@ Open **http://localhost:3000** in your browser. Sign in using Google OAuth 2.0 o
 
 ReachInbox includes automated test suites covering every aspect of the system.
 
-### 1. Star Emails & Smart Compose Verification Suite
+### 1. Delivery & Delay Pacing Verification (5 Recipients, 5-Second Delay)
+```powershell
+npx tsx scripts/verify-delivery-and-delay.ts
+```
+Creates a live campaign with 5 recipients, 5-second delay, and sender concurrency. Verifies:
+* Exactly 5/5 recipients marked `sent` in PostgreSQL with delivery timestamps.
+* Consecutive sends strictly respect the $\ge 5$s interval (e.g., 6.47s, 5.02s, 10.21s, 7.70s).
+* Dashboard progress derived from database (`sent_count: 5`, `actual_sent: 5`, status: `completed`).
+* Custom minute interval parsing (e.g., 2m → 120s, 5m → 300s).
+
+### 2. Comprehensive System Audit (20 Tests)
+```powershell
+pnpm run audit
+```
+Validates:
+* PostgreSQL schema migrations (all 7 tables).
+* Redis connectivity and telemetry ping.
+* BullMQ queue state and concurrency (concurrency = 5).
+* Elasticsearch cluster health and search index.
+* CSV/TXT parsing and duplicate stripping.
+* Hourly rate limit enforcement and rescheduling.
+* Minimum send delay spacing.
+* Ethereal SMTP dispatch and preview URL generation.
+* API endpoints, Bull Board, and restart persistence.
+
+### 3. Star Emails & Smart Compose Verification Suite (13 Tests)
 ```powershell
 pnpm run test:star-compose
 ```
@@ -331,52 +362,43 @@ Validates:
 * Real grammar correction (`I has` → `have`).
 * Natural outreach phrase continuation with ghost text.
 * Clearer wording suggestions (`in order to` → `to`).
-* Security guarantee: zero internal secret leaks in responses.
+* Zero credential or secret leaks.
 
-### 2. Comprehensive System Audit (20 Tests)
+### 4. Requirement Fixes Verification Suite (6 Tests)
 ```powershell
-pnpm run audit
+pnpm run test:fixes
 ```
 Validates:
-* PostgreSQL schema migrations (all 7 tables).
-* Redis connectivity and telemetry.
-* BullMQ queue state and concurrency.
-* Elasticsearch cluster health and search index.
-* CSV/TXT parsing and duplicate stripping.
-* Hourly rate limit enforcement and rescheduling.
-* Minimum send delay spacing.
-* Ethereal SMTP dispatch and preview URL generation.
-* API endpoints, Bull Board, and restart persistence.
-
-### 3. Bulk 20-Recipient Pacing Test
-```powershell
-pnpm run test:bulk
-```
-Executes a live 20-recipient blast with 5-second minimum delay, validating that exactly 20/20 emails are sent with zero duplicate sends and zero BullMQ lock errors.
+* Template personalization with all fields populated.
+* Subject line personalization.
+* Safe handling of missing recipient fields.
+* CSV parsing of multi-word headers (`First Name`, `Company Name`).
+* Explicit delay configuration persistence in PostgreSQL.
+* Shared Redis minimum delay protection against rapid successive dispatches.
 
 ---
 
 ## 📡 API Endpoints Reference
 
-All protected endpoints require a Firebase ID Token in the header:  
+All protected endpoints accept a Firebase ID Token in the header:  
 `Authorization: Bearer <Firebase_ID_Token>`
 
-### Campaign & Outreach Endpoints
+### Campaign Endpoints
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/campaigns` | List campaigns with live recipient counts (`?status=starred`, `?page=1`) |
-| `GET` | `/api/campaigns/:id` | Get single campaign with full recipient list |
-| `POST` | `/api/campaigns` | Schedule campaign with JSON recipients |
+| `GET` | `/api/campaigns/:id` | Get single campaign with full recipient list and statuses |
+| `POST` | `/api/campaigns` | Schedule campaign with JSON recipients and custom interval |
 | `POST` | `/api/campaigns/upload` | Schedule campaign with CSV / TXT multipart file |
 | `PATCH` | `/api/campaigns/:id/star` | **Toggle or persist starred status in PostgreSQL** |
 | `PATCH` | `/api/campaigns/:id/pause` | Pause active campaign execution |
 | `PATCH` | `/api/campaigns/:id/resume` | Resume paused campaign |
 
-### Smart Compose & Writing Assistant
+### Writing Assistant & Smart Compose
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/api/writing-assistant` | Analyze text for grammar, spelling, clarity, and inline ghost completions |
-| `POST` | `/api/writing-assistant/rephrase` | **AI Polish text with chosen tone** (`professional`, `concise`, `friendly`) |
+| `POST` | `/api/writing-assistant` | Inline suggestions, grammar/spelling fixes, and ghost text |
+| `POST` | `/api/writing-assistant/rephrase` | **AI Polish with chosen tone** (`professional`, `concise`, `friendly`) |
 | `POST` | `/api/smart-compose` | Alias endpoint for inline completions |
 
 ### Queue Telemetry & Search
@@ -387,7 +409,7 @@ All protected endpoints require a Firebase ID Token in the header:
 | `GET` | `/admin/queues` | **Live Bull Board web visualizer dashboard** |
 | `GET` | `/api/search?q=query` | Real-time full-text search across campaigns via Elasticsearch |
 
-### User & Slack Integrations
+### Integrations & Profile
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/me` | Upsert and synchronize authenticated user profile |
@@ -401,31 +423,18 @@ All protected endpoints require a Firebase ID Token in the header:
 
 ---
 
-## 🚢 Production Deployment
+## ⚠️ Known Limitations
 
-### Frontend Deployment (Vercel)
-1. Push your repository to GitHub.
-2. Import project into [Vercel](https://vercel.com).
-3. Set environment variables:
-   - `NEXT_PUBLIC_FIREBASE_*` (from Firebase Console)
-   - `NEXT_PUBLIC_EXPRESS_API_URL` = `https://your-backend.onrender.com`
-4. Deploy with Next.js 16 static optimization.
-
-### Backend Deployment (Render / Railway)
-1. Create a **Web Service** on [Render](https://render.com) or [Railway](https://railway.app).
-2. Set Build Command: `pnpm install`
-3. Set Start Command: `pnpm run backend`
-4. Connect managed cloud databases:
-   - **PostgreSQL**: [Neon](https://neon.tech) or [Supabase](https://supabase.com) (`DATABASE_URL=postgres://...`)
-   - **Redis**: [Upstash](https://upstash.com) (`REDIS_URL=rediss://...`)
-   - **Elasticsearch**: [Elastic Cloud](https://cloud.elastic.co) (`ELASTICSEARCH_URL=https://...`)
-   - Add `GROQ_API_KEY` and `GEMINI_API_KEY`.
+1. **Elasticsearch Docker Memory**: Elasticsearch 8 requires ~1 GB of RAM in Docker. On low-memory machines, ensure Docker Desktop has at least 4 GB total allocated memory. If Elasticsearch is unreachable, the search API falls back automatically to PostgreSQL `ILIKE` pattern matching.
+2. **Ethereal Mail Delivery**: Ethereal is an SMTP sandbox. Messages sent through Ethereal are not delivered to real inboxes; they are safely captured on `ethereal.email` and viewable via the preview URLs in terminal logs and the Campaign Details modal.
+3. **Redis Volatility**: Rate limit sliding counters and dispatch locks are stored in Redis. If Redis is restarted without persistent volume mounting (RDB or AOF), current hourly rate limit counters reset.
+4. **LanguageTool Public API Rate Limits**: The built-in grammar checker connects to LanguageTool's public API. In high-frequency typing environments, requests are debounced by 400ms to stay within rate limits.
 
 ---
 
 <div align="center">
 
-**Built with pride for high-scale, reliable cold outreach.**  
-*100% cloud-hosted state · Zero dropped emails · Real AI Smart Compose*
+**ReachInbox Platform — High-Reliability Outreach Engine**  
+*Cloud-hosted state · Concurrency-safe queue pacing · Real AI Smart Compose*
 
 </div>

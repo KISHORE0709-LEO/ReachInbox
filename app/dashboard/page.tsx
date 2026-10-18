@@ -18,8 +18,9 @@ import { EmailItem, SectionType, BackendStatus } from '@/components/dashboard/ty
 function mapBackendStatus(s: string, actualSent?: number, totalRecipients?: number): 'Scheduled' | 'Sent' | 'Failed' {
   if (s === 'completed') return 'Sent'
   if (s === 'failed') return 'Failed'
-  // A campaign is shown in "Sent" once all recipients are delivered
-  // while still active, it stays "Scheduled"
+  if (totalRecipients && totalRecipients > 0 && actualSent !== undefined && actualSent >= totalRecipients) {
+    return 'Sent'
+  }
   return 'Scheduled'
 }
 
@@ -129,6 +130,25 @@ function DashboardContent() {
     init()
     return () => { mounted = false }
   }, [user, loadCampaigns])
+
+  // ─── Live polling for delivery progress ─────────────────────────────────
+  useEffect(() => {
+    if (!user) return
+
+    // Poll frequently (every 3.5s) if there are campaigns waiting to complete
+    const hasActive = emails.some(
+      (e) => e.status === 'Scheduled' || (e.recipientsCount && (e.sentCount || 0) < e.recipientsCount)
+    )
+    const intervalMs = hasActive ? 3500 : 15000
+
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadCampaigns(false)
+      }
+    }, intervalMs)
+
+    return () => clearInterval(timer)
+  }, [user, emails, loadCampaigns])
 
   // ─── Schedule campaign ─────────────────────────────────────────────────
   const handleScheduleCampaign = useCallback(async (data: {

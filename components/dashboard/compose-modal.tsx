@@ -131,8 +131,13 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
   })
   const [minutePart, setMinutePart] = useState<number>(() => {
     const d = new Date(Date.now() + 30 * 60000)
-    return Math.floor(d.getMinutes() / 5) * 5
+    return d.getMinutes()
   })
+  const [intervalUnit, setIntervalUnit] = useState<'min' | 'sec'>('sec')
+  const [intervalValue, setIntervalValue] = useState<number>(30)
+  const effectiveDelay = intervalUnit === 'min'
+    ? Math.max(1, Math.round(Number(intervalValue || 1) * 60))
+    : Math.max(1, Number(intervalValue || 5))
   const [periodPart, setPeriodPart] = useState<'AM' | 'PM'>(() => {
     const d = new Date(Date.now() + 30 * 60000)
     return d.getHours() >= 12 ? 'PM' : 'AM'
@@ -290,7 +295,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
           company: r.company,
         })),
         scheduledAt: scheduledDateObj.toISOString(),
-        delay,
+        delay: effectiveDelay,
         limit,
         senderName: senderName.trim() || undefined,
         senderEmail: senderEmail.trim() || undefined,
@@ -611,7 +616,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                         onChange={e => setMinutePart(Number(e.target.value))}
                         className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                       >
-                        {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(m => (
+                        {[...Array(60)].map((_, m) => (
                           <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
                         ))}
                       </select>
@@ -649,7 +654,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                         onChange={e => setMinutePart(Number(e.target.value))}
                         className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                       >
-                        {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(m => (
+                        {[...Array(60)].map((_, m) => (
                           <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
                         ))}
                       </select>
@@ -673,15 +678,74 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
               {/* Rate & Delay Limits */}
               <div className="grid gap-3 sm:grid-cols-2 pt-1 border-t border-[#edf3ee]">
                 <div>
-                  <label className="block text-[11px] font-medium text-[#476356] mb-1">Delay Between Sends (sec)</label>
-                  <input
-                    type="number"
-                    min="5" max="300"
-                    value={delay}
-                    onChange={e => setDelay(Math.max(5, Number(e.target.value)))}
-                    className="w-full rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
-                  />
-                  <span className="text-[10px] text-[#708a7f]">Minimum delay (e.g. 5s for bulk outreach)</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium text-[#476356]">Interval Between Sends</label>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('sec'); setIntervalValue(5); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 5 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        5s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('min'); setIntervalValue(1); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 60 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        1m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('min'); setIntervalValue(2); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 120 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        2m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('min'); setIntervalValue(3); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 180 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        3m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('min'); setIntervalValue(5); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 300 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        5m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIntervalUnit('min'); setIntervalValue(10); }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition ${effectiveDelay === 600 ? 'bg-[#164b38] text-white font-semibold' : 'bg-[#edf3ee] text-[#5c7a6e] hover:bg-[#e2ebe5]'}`}
+                      >
+                        10m
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="1"
+                      max={intervalUnit === 'min' ? 60 : 3600}
+                      value={intervalValue}
+                      onChange={e => setIntervalValue(Math.max(1, Number(e.target.value)))}
+                      className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                    />
+                    <select
+                      value={intervalUnit}
+                      onChange={e => setIntervalUnit(e.target.value as 'min' | 'sec')}
+                      className="w-24 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                    >
+                      <option value="min">Minute(s)</option>
+                      <option value="sec">Second(s)</option>
+                    </select>
+                  </div>
+                  <span className="text-[10px] text-[#708a7f] block mt-0.5">
+                    Pacing: {effectiveDelay >= 60 ? `${(effectiveDelay / 60).toFixed(effectiveDelay % 60 === 0 ? 0 : 1)} min (${effectiveDelay}s)` : `${effectiveDelay}s`} interval between sends
+                  </span>
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-[#476356] mb-1">Hourly Limit</label>
@@ -692,7 +756,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                     onChange={e => setLimit(Math.max(1, Number(e.target.value)))}
                     className="w-full rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                   />
-                  <span className="text-[10px] text-[#708a7f]">Max emails dispatched per 60-min window</span>
+                  <span className="text-[10px] text-[#708a7f] block mt-0.5">Max emails dispatched per 60-min window</span>
                 </div>
               </div>
             </div>
@@ -753,7 +817,9 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                 </div>
                 <div>
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Delay / Send</dt>
-                  <dd className="mt-0.5 font-medium text-[#12332a]">{delay}s between each</dd>
+                  <dd className="mt-0.5 font-medium text-[#12332a]">
+                    {effectiveDelay >= 60 && effectiveDelay % 60 === 0 ? `${effectiveDelay / 60} min (${effectiveDelay}s)` : `${effectiveDelay}s`} between each
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Hourly cap</dt>

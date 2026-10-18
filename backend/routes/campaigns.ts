@@ -44,15 +44,15 @@ export async function listCampaigns(req: AuthenticatedRequest, res: Response) {
   const campaigns = await query(
     `SELECT *,
        COALESCE(
-         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = id AND r.status = 'sent'),
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = campaigns.id AND r.status = 'sent'),
          0
        )::int AS actual_sent,
        COALESCE(
-         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = id AND r.status = 'failed'),
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = campaigns.id AND r.status = 'failed'),
          0
        )::int AS actual_failed,
        COALESCE(
-         (SELECT COUNT(*) FROM email_jobs j WHERE j.campaign_id = id AND j.status = 'pending'),
+         (SELECT COUNT(*) FROM email_jobs j WHERE j.campaign_id = campaigns.id AND j.status = 'pending'),
          0
        )::int AS jobs_pending
      FROM campaigns
@@ -76,7 +76,16 @@ export async function getCampaign(req: AuthenticatedRequest, res: Response) {
   const uid = req.user!.uid
 
   const rows = await query(
-    `SELECT * FROM campaigns WHERE id = $1 AND user_uid = $2`,
+    `SELECT *,
+       COALESCE(
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = campaigns.id AND r.status = 'sent'),
+         0
+       )::int AS actual_sent,
+       COALESCE(
+         (SELECT COUNT(*) FROM recipients r WHERE r.campaign_id = campaigns.id AND r.status = 'failed'),
+         0
+       )::int AS actual_failed
+     FROM campaigns WHERE id = $1 AND user_uid = $2`,
     [id, uid]
   )
   if (!rows.length) return res.status(404).json({ error: 'Campaign not found' })
@@ -156,9 +165,14 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
     return res.status(400).json({ error: 'At least one valid recipient email is required' })
   }
 
-  const finalDelay = delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== ''
-    ? Math.max(1, Number(delay_seconds))
-    : 30
+  let finalDelay = 30
+  if (req.body.delay_minutes !== undefined && req.body.delay_minutes !== null && req.body.delay_minutes !== '') {
+    finalDelay = Math.max(1, Math.round(Number(req.body.delay_minutes) * 60))
+  } else if (req.body.interval_minutes !== undefined && req.body.interval_minutes !== null && req.body.interval_minutes !== '') {
+    finalDelay = Math.max(1, Math.round(Number(req.body.interval_minutes) * 60))
+  } else if (delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== '') {
+    finalDelay = Math.max(1, Number(delay_seconds))
+  }
   const finalLimit = hourly_limit !== undefined && hourly_limit !== null && hourly_limit !== ''
     ? Math.max(1, Number(hourly_limit))
     : 40
@@ -261,9 +275,14 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
   try {
     await client.query('BEGIN')
 
-    const finalDelay = delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== ''
-      ? Math.max(1, Number(delay_seconds))
-      : 30
+    let finalDelay = 30
+    if (req.body.delay_minutes !== undefined && req.body.delay_minutes !== null && req.body.delay_minutes !== '') {
+      finalDelay = Math.max(1, Math.round(Number(req.body.delay_minutes) * 60))
+    } else if (req.body.interval_minutes !== undefined && req.body.interval_minutes !== null && req.body.interval_minutes !== '') {
+      finalDelay = Math.max(1, Math.round(Number(req.body.interval_minutes) * 60))
+    } else if (delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== '') {
+      finalDelay = Math.max(1, Number(delay_seconds))
+    }
     const finalLimit = hourly_limit !== undefined && hourly_limit !== null && hourly_limit !== ''
       ? Math.max(1, Number(hourly_limit))
       : 40

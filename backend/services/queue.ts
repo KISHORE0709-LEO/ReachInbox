@@ -2,7 +2,7 @@ import { Queue, Worker, Job, DelayedError } from 'bullmq'
 import { createBullBoard } from '@bull-board/api'
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter'
 import { ExpressAdapter } from '@bull-board/express'
-import { redis, checkAndIncrementHourlyLimit, checkAndEnforceDelay } from './redis'
+import { redis, checkAndIncrementHourlyLimit, acquireSenderDispatchSlot, releaseSenderDispatchSlot } from './redis'
 import { pool, query } from '../db/pool'
 import { sendEmail } from './mailer'
 import { sendRateLimitExceededAlert } from './slack'
@@ -98,29 +98,17 @@ export function startEmailWorker(): Worker<EmailJobData> {
         throw err
       }
 
-      // 2. Check per-sender minimum delay
-      const delayCheck = await checkAndEnforceDelay(data.senderEmail, data.delaySeconds)
+      // 2. Check per-sender minimum delay & concurrency serialization
+      const delayCheck = await acquireSenderDispatchSlot(data.senderEmail, data.delaySeconds, job.id)
       if (!delayCheck.allowed) {
-        if (delayCheck.waitMs > 0 && delayCheck.waitMs <= 15000) {
-          // For minimum-delay gaps (e.g. 5s between emails), wait in-place while keeping
-          // the BullMQ job lock active. This prevents lock deletion, eliminates
-          // "Missing lock for job ... moveToDelayed" errors, and guarantees exact delay spacing.
-          console.log(
-            `[BullMQ] Enforcing minimum delay: waiting ${delayCheck.waitMs}ms in-place for ${data.senderEmail}...`
-          )
-          await new Promise((r) => setTimeout(r, delayCheck.waitMs))
-          // Refresh the timestamp in Redis to reserve slot for next job
-          await checkAndEnforceDelay(data.senderEmail, data.delaySeconds)
-        } else {
-          // For large delays (>15s), safely reschedule to delayed queue
-          console.log(
-            `[BullMQ] Delay enforcement: moving job to delayed (${delayCheck.waitMs}ms) for ${data.senderEmail}`
-          )
-          await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), lockToken)
-          const err = new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
-          err.name = 'DelayedError'
-          throw err
-        }
+        const rescheduleMs = Math.max(delayCheck.waitMs, 1000)
+        console.log(
+          `[BullMQ] Enforcing minimum delay (${data.delaySeconds}s): rescheduling job for ${data.senderEmail} by ${rescheduleMs}ms`
+        )
+        await job.moveToDelayed(Date.now() + rescheduleMs, lockToken)
+        const err = new DelayedError(`Min-delay ${data.delaySeconds}s – rescheduled ${rescheduleMs}ms`)
+        err.name = 'DelayedError'
+        throw err
       }
 
       // 3. Check per-sender hourly rate limit
@@ -135,6 +123,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
         console.warn(
           `[BullMQ] Hourly limit (${limitCheck.limit}/hr) reached for ${data.senderEmail}. Rescheduling job by ${limitCheck.resetInSeconds}s.`
         )
+
+        // Release the dispatch slot since this job is not sending now
+        await releaseSenderDispatchSlot(data.senderEmail, false)
 
         // Trigger real Slack notification
         await sendRateLimitExceededAlert(
@@ -178,12 +169,17 @@ export function startEmailWorker(): Worker<EmailJobData> {
         [data.recipientId]
       ).catch(() => {})
 
-      const result = await sendEmail({
-        from: fromHeader,
-        to: data.recipientEmail,
-        subject: personalizedSubject,
-        text: personalizedBody,
-      })
+      let result
+      try {
+        result = await sendEmail({
+          from: fromHeader,
+          to: data.recipientEmail,
+          subject: personalizedSubject,
+          text: personalizedBody,
+        })
+      } finally {
+        await releaseSenderDispatchSlot(data.senderEmail, result?.success ?? false)
+      }
 
       // 6. Idempotent status update in PostgreSQL
       if (result.success) {

@@ -81,7 +81,11 @@ export function EmailDetailModal({ email, onClose }: EmailDetailModalProps) {
             <div className="flex items-center justify-between">
               <span className="text-[#708a7f]">Pacing Rule:</span>
               <span className="text-[#2e7d5b] font-medium">
-                {email.delay != null ? `${email.delay}s` : '30s'} delay
+                {email.delay != null
+                  ? (email.delay >= 60 && email.delay % 60 === 0
+                      ? `${email.delay / 60} min (${email.delay}s)`
+                      : `${email.delay}s`)
+                  : '30s'} interval
                 {' · '}
                 {email.limit != null ? email.limit : 40}/hr limit
               </span>
