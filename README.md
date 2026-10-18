@@ -24,16 +24,17 @@
 
 | Core Capability | Implementation & Technology | Highlights |
 | :--- | :--- | :--- |
+| **📧 Gmail-Style Email Details** | Real Database Data + Interactive Switcher | Inspect Scheduled/Sent campaigns with From, To, CC/BCC, sent timestamp, formatted HTML body, resolved variable previews per recipient, persistent attachments, and per-recipient delivery statuses with Ethereal sandbox links. |
+| **✍️ Rich Email Composer** | Tiptap (ProseMirror) + Formatting Toolbar | Full rich-text formatting: Undo/Redo, Bold, Italic, Underline, Strikethrough, Bullet/Numbered lists, Text Alignment (left/center/right), Links, Clear formatting, Ctrl/Cmd shortcuts, variable chips, and inline AI Smart Compose. |
+| **📎 Email Attachments** | Multer Disk Storage + Nodemailer Transport | Attach multiple documents, PDFs, images, and archives (up to 15MB each). Files survive server restarts in persistent `uploads/` storage, validated on frontend/backend, viewable in details, and downloadable with auth. |
+| **📊 Interactive Stat Cards** | Clickable Cards + Live Queue Drilldown | Click **Queued, Delivered, Failed, or Delivery Rate** to open a live drilldown panel. Inspect real pending jobs, verified deliveries, failure error logs with **Retry & Retry All Failed** actions, and mathematical delivery rate formulas. |
 | **⭐ Star Emails** | PostgreSQL `campaigns.is_starred` + Optimistic UI | Clickable Gmail-style star icon, persistent across refreshes/restarts, dedicated Starred folder & filter tabs. |
 | **🤖 Smart Compose Assistant** | Groq (Llama 3.3/3.1) + Gemini AI + LanguageTool | Gmail-style inline ghost text, <kbd>Tab</kbd> acceptance, <kbd>Esc</kbd> dismissal, real grammar/spelling/clarity fixes & 1-click AI rephrasing. |
 | **⏱️ Deterministic Scheduler** | BullMQ Delayed Jobs + PostgreSQL `email_jobs` | Exact mathematical start time calculation per recipient: $\text{run\_at}_i = \text{start} + (i \times \text{delay})$. Survives server crashes. |
 | **🔒 Concurrency & Delay Pacing** | Atomic Redis Lua Script + BullMQ `moveToDelayed` | Guarantees exact minimum spacing between consecutive sends for the same sender across concurrent workers without blocking sleeps or lock errors. |
 | **🛡️ Distributed Rate Limiter** | Redis Atomic Counter (`INCR` + 3600s TTL) | Enforces hourly limits per sender; automatically rolls excess jobs to the next hour window with zero dropped emails. |
-| **📊 Accurate Progress Tracking** | Correlated SQL Subqueries + Live Polling | Dashboard counts reflect true persisted PostgreSQL recipient records (`sent`/`failed`), preventing inflated counts or false completions. |
 | **🔍 Real-Time Search** | Elasticsearch 8.15 cluster + PostgreSQL fallback | Instant fuzzy search across campaign subjects, bodies, recipient emails, and delivery statuses. |
-| **📈 Queue Monitor & Bull Board** | Bull Board UI mounted at `/admin/queues` | Live telemetry strip, worker concurrency monitor, active/delayed/completed counters, and manual retry controls. |
 | **📬 Reliable Email Dispatch** | Nodemailer + Ethereal SMTP / Production SMTP | Zero-config automatic sandbox preview URLs for local testing; custom SMTP support for SendGrid, SES, Mailgun. |
-| **💬 Slack Alerting** | Slack OAuth 2.0 + Incoming Webhook service | Automated notification dispatches when senders reach their configured hourly quota, with graceful offline handling. |
 
 ---
 
@@ -376,6 +377,35 @@ Validates:
 * Explicit delay configuration persistence in PostgreSQL.
 * Shared Redis minimum delay protection against rapid successive dispatches.
 
+### 5. Gmail-Style Experience & Attachments Suite (16 Tests)
+```powershell
+pnpm run test:gmail
+```
+Validates end-to-end:
+* PostgreSQL schema migrations: `attachments` table, `campaigns.html_body`, `recipients.preview_url`, `recipients.error_detail`.
+* File system disk persistence in `uploads/` surviving restarts.
+* Nodemailer dispatch with HTML body and persistent attachments to Ethereal SMTP sandbox.
+* Multipart attachment upload validation (MIME-types, 15MB limits, sanitization).
+* Attachment linking to campaign and metadata storage in PostgreSQL.
+* Personalized variable resolution (`{{first_name}}`, `{{company}}`) in both plaintext and formatted HTML bodies.
+* Per-recipient delivery audit reporting with Ethereal preview links and error logs.
+* Interactive statistic cards data derivation and mathematical Delivery Rate formula accuracy.
+
+---
+
+## 📎 Email Attachments Architecture & Storage
+
+ReachInbox provides enterprise-grade attachment support built for high reliability and persistence across service restarts:
+
+1. **Storage Location**: Attachments are stored on disk under the persistent `uploads/` directory with secure UUID-based filenames (`<uuid>-<sanitized_name>`).
+2. **Database Tracking**: The PostgreSQL `attachments` table records `id`, `campaign_id`, `user_uid`, `original_name`, `stored_name`, `file_path`, `mime_type`, and `file_size`.
+3. **Queue & Worker Integration**: When BullMQ workers process scheduled dispatches, they dynamically query PostgreSQL for associated attachments. Files are streamed directly through Nodemailer to Ethereal/SMTP.
+4. **Security & Validation**: 
+   - Files are validated on both frontend (instant validation) and backend.
+   - Prohibited executable extensions (`.exe`, `.bat`, `.cmd`, `.sh`, `.vbs`, etc.) are rejected with HTTP 400.
+   - Max file size: 15 MB per file.
+   - Safe authenticated download and inline preview routes (`/api/attachments/:id/download`, `/api/attachments/:id/preview`).
+
 ---
 
 ## 📡 API Endpoints Reference
@@ -387,12 +417,19 @@ All protected endpoints accept a Firebase ID Token in the header:
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/campaigns` | List campaigns with live recipient counts (`?status=starred`, `?page=1`) |
-| `GET` | `/api/campaigns/:id` | Get single campaign with full recipient list and statuses |
-| `POST` | `/api/campaigns` | Schedule campaign with JSON recipients and custom interval |
-| `POST` | `/api/campaigns/upload` | Schedule campaign with CSV / TXT multipart file |
+| `GET` | `/api/campaigns/:id` | Get single campaign with full recipient list, statuses, and attachments |
+| `POST` | `/api/campaigns` | Schedule campaign with JSON recipients, HTML body, attachments, and custom interval |
+| `POST` | `/api/campaigns/upload` | Schedule campaign with CSV / TXT multipart file, HTML body, and attachments |
 | `PATCH` | `/api/campaigns/:id/star` | **Toggle or persist starred status in PostgreSQL** |
 | `PATCH` | `/api/campaigns/:id/pause` | Pause active campaign execution |
 | `PATCH` | `/api/campaigns/:id/resume` | Resume paused campaign |
+
+### Attachment Endpoints
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/attachments/upload` | Upload multiple files (PDF, images, docs, archives up to 15MB) |
+| `GET` | `/api/attachments/:id/download` | Securely download attachment with original filename |
+| `GET` | `/api/attachments/:id/preview` | Inline preview for images and PDF documents |
 
 ### Writing Assistant & Smart Compose
 | Method | Endpoint | Description |
@@ -401,11 +438,13 @@ All protected endpoints accept a Firebase ID Token in the header:
 | `POST` | `/api/writing-assistant/rephrase` | **AI Polish with chosen tone** (`professional`, `concise`, `friendly`) |
 | `POST` | `/api/smart-compose` | Alias endpoint for inline completions |
 
-### Queue Telemetry & Search
+### Queue Telemetry, Drilldown & Actions
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/queue/stats` | Real-time BullMQ telemetry (waiting, active, delayed, completed, failed) |
-| `GET` | `/api/queue/jobs` | Retrieve recent queue jobs with execution metadata |
+| `GET` | `/api/queue/jobs` | Retrieve recent queue jobs with execution metadata (`?category=queued\|delivered\|failed`) |
+| `POST` | `/api/queue/retry/:id` | **Retry an individual failed job** |
+| `POST` | `/api/queue/retry-all-failed` | **Bulk retry all failed jobs** |
 | `GET` | `/admin/queues` | **Live Bull Board web visualizer dashboard** |
 | `GET` | `/api/search?q=query` | Real-time full-text search across campaigns via Elasticsearch |
 

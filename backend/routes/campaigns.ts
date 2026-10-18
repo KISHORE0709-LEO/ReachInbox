@@ -70,7 +70,7 @@ export async function listCampaigns(req: AuthenticatedRequest, res: Response) {
   res.json({ campaigns, total, page, limit })
 }
 
-/** Get a single campaign with recipients */
+/** Get a single campaign with recipients and attachments */
 export async function getCampaign(req: AuthenticatedRequest, res: Response) {
   const { id } = req.params
   const uid = req.user!.uid
@@ -91,12 +91,45 @@ export async function getCampaign(req: AuthenticatedRequest, res: Response) {
   if (!rows.length) return res.status(404).json({ error: 'Campaign not found' })
 
   const recipients = await query(
-    `SELECT id, email, first_name, company, status, error_message, sent_at
-     FROM recipients WHERE campaign_id = $1 ORDER BY created_at ASC LIMIT 200`,
+    `SELECT id, email, first_name, company, status, error_message, error_detail, preview_url, sent_at, created_at
+     FROM recipients WHERE campaign_id = $1 ORDER BY created_at ASC LIMIT 300`,
     [id]
   )
 
-  res.json({ campaign: rows[0], recipients })
+  const attachments = await query(
+    `SELECT id, original_name, stored_name, mime_type, file_size, created_at
+     FROM attachments WHERE campaign_id = $1 ORDER BY created_at ASC`,
+    [id]
+  )
+
+  res.json({ campaign: rows[0], recipients, attachments })
+}
+
+/** Helper to insert attachments into DB */
+async function insertAttachments(
+  client: any,
+  campaignId: string,
+  uid: string,
+  attachmentsList: any[]
+) {
+  if (!Array.isArray(attachmentsList) || !attachmentsList.length) return
+
+  for (const att of attachmentsList) {
+    if (att && (att.originalName || att.original_name)) {
+      const origName = att.originalName || att.original_name
+      const storedName = att.storedName || att.stored_name || origName
+      const filePath = att.filePath || att.file_path || ''
+      const mimeType = att.mimeType || att.mime_type || 'application/octet-stream'
+      const fileSize = Number(att.fileSize || att.file_size || 0)
+
+      await client.query(
+        `INSERT INTO attachments
+           (campaign_id, user_uid, original_name, stored_name, file_path, mime_type, file_size)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [campaignId, uid, origName, storedName, filePath, mimeType, fileSize]
+      )
+    }
+  }
 }
 
 /** Create a campaign from JSON body (inline recipient emails) */
@@ -105,6 +138,8 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
   const {
     subject,
     body,
+    html_body,
+    attachments: inputAttachments,
     recipients: recipientEmails,
     sender_name,
     sender_email,
@@ -183,15 +218,15 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
   try {
     await client.query('BEGIN')
 
-    // Insert campaign
+    // Insert campaign with html_body
     const { rows: campRows } = await client.query(
       `INSERT INTO campaigns
-         (user_uid, subject, body, sender_name, sender_email, scheduled_at,
+         (user_uid, subject, body, html_body, sender_name, sender_email, scheduled_at,
           delay_seconds, hourly_limit, total_recipients, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'scheduled')
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'scheduled')
        RETURNING *`,
       [
-        uid, subject, body,
+        uid, subject, body, html_body || null,
         effectiveSenderName || null,
         effectiveSenderEmail,
         scheduledAt,
@@ -207,6 +242,15 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
          VALUES ($1,$2,$3,$4,$5)`,
         [campaign.id, uid, r.email, r.first_name || null, r.company || null]
       )
+    }
+
+    // Insert attachments
+    if (inputAttachments) {
+      let attArray = inputAttachments
+      if (typeof inputAttachments === 'string') {
+        try { attArray = JSON.parse(inputAttachments) } catch {}
+      }
+      await insertAttachments(client, campaign.id, uid, attArray)
     }
 
     await client.query('COMMIT')
@@ -230,7 +274,8 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
   const file = (req as any).file as Express.Multer.File | undefined
 
   const {
-    subject, body, sender_name, sender_email,
+    subject, body, html_body, attachments: inputAttachments,
+    sender_name, sender_email,
     scheduled_at, delay_seconds = 30, hourly_limit = 40,
   } = req.body
 
@@ -251,7 +296,7 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
     })
   }
 
-  // Resolve sender (same logic as createCampaign)
+  // Resolve sender
   let effectiveSenderName = sender_name
   let effectiveSenderEmail = sender_email
   if (!effectiveSenderEmail) {
@@ -289,12 +334,12 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
 
     const { rows: campRows } = await client.query(
       `INSERT INTO campaigns
-         (user_uid, subject, body, sender_name, sender_email, scheduled_at,
+         (user_uid, subject, body, html_body, sender_name, sender_email, scheduled_at,
           delay_seconds, hourly_limit, total_recipients, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'scheduled')
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'scheduled')
        RETURNING *`,
       [
-        uid, subject, body,
+        uid, subject, body, html_body || null,
         effectiveSenderName || null, effectiveSenderEmail,
         scheduledAt, finalDelay, finalLimit, parsed.recipients.length,
       ]
@@ -307,6 +352,14 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
          VALUES ($1,$2,$3,$4,$5)`,
         [campaign.id, uid, r.email, r.first_name || null, r.company || null]
       )
+    }
+
+    if (inputAttachments) {
+      let attArray = inputAttachments
+      if (typeof inputAttachments === 'string') {
+        try { attArray = JSON.parse(inputAttachments) } catch {}
+      }
+      await insertAttachments(client, campaign.id, uid, attArray)
     }
 
     await client.query('COMMIT')
@@ -376,4 +429,3 @@ export async function toggleStarCampaign(req: AuthenticatedRequest, res: Respons
 
   res.json({ id, is_starred: Boolean(rows[0].is_starred), campaign: rows[0] })
 }
-

@@ -19,6 +19,7 @@ export interface EmailJobData {
   company?: string | null
   subject: string
   body: string
+  htmlBody?: string | null
   senderName: string
   senderEmail: string
   delaySeconds: number
@@ -157,6 +158,28 @@ export function startEmailWorker(): Worker<EmailJobData> {
       const personalizedSubject = personalize(data.subject)
       const personalizedBody = personalize(data.body)
 
+      // Retrieve HTML body and attachments from DB for campaign
+      const campDetails = await query<{ html_body: string | null }>(
+        `SELECT html_body FROM campaigns WHERE id = $1`,
+        [data.campaignId]
+      )
+      const rawHtml = data.htmlBody || campDetails[0]?.html_body || null
+      const personalizedHtml = rawHtml ? personalize(rawHtml) : undefined
+
+      const attRows = await query<{
+        original_name: string
+        file_path: string
+        mime_type: string
+      }>(
+        `SELECT original_name, file_path, mime_type FROM attachments WHERE campaign_id = $1`,
+        [data.campaignId]
+      )
+      const mailAttachments = attRows.map((a) => ({
+        filename: a.original_name,
+        path: a.file_path,
+        contentType: a.mime_type,
+      }))
+
       // 5. Send Email via Mailer (Ethereal test SMTP or Production SMTP)
       const fromHeader = data.senderName
         ? `"${data.senderName}" <${data.senderEmail}>`
@@ -176,6 +199,8 @@ export function startEmailWorker(): Worker<EmailJobData> {
           to: data.recipientEmail,
           subject: personalizedSubject,
           text: personalizedBody,
+          html: personalizedHtml,
+          attachments: mailAttachments.length ? mailAttachments : undefined,
         })
       } finally {
         await releaseSenderDispatchSlot(data.senderEmail, result?.success ?? false)
@@ -185,9 +210,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
       if (result.success) {
         await query(
           `UPDATE recipients
-           SET status = 'sent', sent_at = NOW(), error_message = NULL
+           SET status = 'sent', sent_at = NOW(), preview_url = $2, error_message = NULL, error_detail = NULL
            WHERE id = $1 AND status != 'sent'`,
-          [data.recipientId]
+          [data.recipientId, result.previewUrl || null]
         )
 
         // Mathematically synchronized counts from recipients table
@@ -231,6 +256,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
               email: data.recipientEmail,
               previewUrl: result.previewUrl,
               messageId: result.messageId,
+              attachmentCount: mailAttachments.length,
             }),
           ]
         )
@@ -247,9 +273,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
         // Send failed
         await query(
           `UPDATE recipients
-           SET status = 'failed', error_message = $1
-           WHERE id = $2`,
-          [result.error || 'SMTP delivery failure', data.recipientId]
+           SET status = 'failed', error_message = $1, error_detail = $2
+           WHERE id = $3`,
+          [result.error || 'SMTP delivery failure', result.error || null, data.recipientId]
         )
 
         await query(

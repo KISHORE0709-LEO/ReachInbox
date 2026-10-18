@@ -14,8 +14,20 @@ import {
   ChevronDown,
   FileText,
   Trash2,
+  Paperclip,
+  RotateCw,
 } from 'lucide-react'
 import { SmartComposeEditor } from './smart-compose-editor'
+import { useAuth } from '@/lib/auth-context'
+
+export interface AttachedFile {
+  originalName: string
+  storedName: string
+  filePath: string
+  mimeType: string
+  fileSize: number
+  previewUrl?: string
+}
 
 interface RecipientPreview {
   email: string
@@ -29,6 +41,8 @@ interface ComposeModalProps {
   onSchedule: (data: {
     subject: string
     body: string
+    html_body?: string
+    attachments?: AttachedFile[]
     recipients: (string | { email: string; first_name?: string; company?: string })[]
     scheduledAt: string
     delay: number
@@ -101,11 +115,13 @@ function defaultScheduledAt() {
 type Step = 'compose' | 'review'
 
 export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps) {
+  const { user } = useAuth()
   const [step, setStep] = useState<Step>('compose')
 
   // Form fields
   const [subject, setSubject] = useState('')
   const [body, setBody] = useState('')
+  const [htmlBody, setHtmlBody] = useState('')
   const [senderName, setSenderName] = useState('')
   const [senderEmail, setSenderEmail] = useState('')
   const [recipientInput, setRecipientInput] = useState('')
@@ -117,6 +133,65 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
   const [limit, setLimit] = useState(40)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
+
+  // Email Attachments state
+  const [attachments, setAttachments] = useState<AttachedFile[]>([])
+  const [isUploadingAttachments, setIsUploadingAttachments] = useState(false)
+  const [attachmentError, setAttachmentError] = useState('')
+  const attachmentInputRef = useRef<HTMLInputElement>(null)
+
+  const handleAttachmentFiles = async (files: FileList | File[]) => {
+    if (!files || files.length === 0) return
+    setAttachmentError('')
+
+    const fileArr = Array.from(files)
+    // Check individual and total size limit
+    for (const f of fileArr) {
+      if (f.size > 15 * 1024 * 1024) {
+        setAttachmentError(`"${f.name}" exceeds the 15MB file size limit.`)
+        return
+      }
+    }
+
+    setIsUploadingAttachments(true)
+    try {
+      const formData = new FormData()
+      fileArr.forEach((f) => formData.append('files', f))
+
+      const token = user ? await user.getIdToken() : ''
+      const backendUrl = process.env.NEXT_PUBLIC_EXPRESS_API_URL || 'http://localhost:5000'
+      const res = await fetch(`${backendUrl}/api/attachments/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      })
+      const json = await res.json()
+      if (res.ok && Array.isArray(json.attachments)) {
+        const newItems: AttachedFile[] = json.attachments.map((att: any, idx: number) => {
+          const match = fileArr[idx]
+          let previewUrl: string | undefined = undefined
+          if (match && match.type.startsWith('image/')) {
+            try { previewUrl = URL.createObjectURL(match) } catch {}
+          }
+          return {
+            originalName: att.originalName,
+            storedName: att.storedName,
+            filePath: att.filePath,
+            mimeType: att.mimeType,
+            fileSize: att.fileSize,
+            previewUrl,
+          }
+        })
+        setAttachments((prev) => [...prev, ...newItems])
+      } else {
+        setAttachmentError(json.error || 'Failed to upload attachment')
+      }
+    } catch (err: any) {
+      setAttachmentError(err.message || 'Network error uploading attachment')
+    } finally {
+      setIsUploadingAttachments(false)
+    }
+  }
 
   // Date & Time picker state (AM/PM & 24h aware with timezone)
   const [timeMode, setTimeMode] = useState<'12h' | '24h'>('12h')
@@ -289,6 +364,8 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
       await onSchedule({
         subject: subject.trim(),
         body: body.trim(),
+        html_body: htmlBody.trim() || undefined,
+        attachments: attachments.length ? attachments : undefined,
         recipients: allRecipients.map(r => ({
           email: r.email,
           first_name: r.first_name,
@@ -313,6 +390,9 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
     setStep('compose')
     setSubject('')
     setBody('')
+    setHtmlBody('')
+    setAttachments([])
+    setAttachmentError('')
     setSenderName('')
     setSenderEmail('')
     setRecipientInput('')
@@ -427,20 +507,123 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
               />
             </div>
 
-            {/* Body */}
+            {/* Body with formatting toolbar */}
             <div>
               <label className="block text-xs font-semibold text-[#3b5749] mb-1.5">
                 Message Body <span className="text-red-500">*</span>
               </label>
               <SmartComposeEditor
-                rows={5}
+                rows={6}
                 value={body}
-                onChange={setBody}
+                htmlValue={htmlBody}
+                onChange={(plainText, richHtml) => {
+                  setBody(plainText)
+                  if (richHtml) setHtmlBody(richHtml)
+                }}
                 placeholder={"Hi {{first_name}},\n\nThought your team at {{company}} might find this useful…\n\nBest,\nYour Name"}
               />
               <p className="mt-1 text-[11px] text-[#829c91]">
                 Use <code className="text-[#2e7d5b]">{'{{first_name}}'}</code>, <code className="text-[#2e7d5b]">{'{{company}}'}</code>, <code className="text-[#2e7d5b]">{'{{email}}'}</code> for personalization · Press <kbd className="font-mono bg-[#edf3ee] px-1 py-0.2 rounded text-[10px] text-[#285841]">Tab</kbd> to accept writing suggestions
               </p>
+            </div>
+
+            {/* Attachments Section */}
+            <div className="space-y-2 rounded-xl border border-[#edf3ee] bg-[#fbfdfb] p-3.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-[#3b5749] flex items-center gap-1.5">
+                  <Paperclip className="size-3.5 text-[#164b38]" />
+                  <span>Attachments</span>
+                  {attachments.length > 0 && (
+                    <span className="text-[11px] text-[#708a7f] font-normal">
+                      ({attachments.length} attached)
+                    </span>
+                  )}
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => attachmentInputRef.current?.click()}
+                    disabled={isUploadingAttachments}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1 text-xs font-medium text-[#164b38] hover:bg-[#edf7f1] transition disabled:opacity-50"
+                  >
+                    <Paperclip className="size-3" />
+                    <span>Attach files</span>
+                  </button>
+                  <input
+                    ref={attachmentInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) handleAttachmentFiles(e.target.files)
+                      if (attachmentInputRef.current) attachmentInputRef.current.value = ''
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Uploading progress banner */}
+              {isUploadingAttachments && (
+                <div className="flex items-center gap-2 rounded-lg border border-[#c4e6ce] bg-[#e8f6eb] p-2.5 text-xs text-[#164b38]">
+                  <RotateCw className="size-3.5 animate-spin" />
+                  <span>Uploading files to persistent storage...</span>
+                </div>
+              )}
+
+              {/* Attachment upload error */}
+              {attachmentError && (
+                <p className="flex items-center gap-1 text-[11px] text-red-600">
+                  <AlertCircle className="size-3" />
+                  <span>{attachmentError}</span>
+                </p>
+              )}
+
+              {/* Attached file cards */}
+              {attachments.length > 0 ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {attachments.map((att, idx) => (
+                    <div
+                      key={att.storedName || idx}
+                      className="flex items-center justify-between gap-2.5 rounded-lg border border-[#dbe9df] bg-white p-2.5 shadow-2xs hover:bg-[#f4f8f5] transition"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.originalName}
+                            className="size-8 rounded object-cover border border-[#dbe9df]"
+                          />
+                        ) : (
+                          <div className="flex size-8 shrink-0 items-center justify-center rounded bg-[#f4f8f5] border border-[#dbe9df]">
+                            <FileText className="size-4 text-[#164b38]" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-[#12332a]" title={att.originalName}>
+                            {att.originalName}
+                          </p>
+                          <p className="text-[10px] text-[#708a7f]">{Math.round(att.fileSize / 1024)} KB</p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        className="rounded p-1 text-[#708a7f] hover:bg-[#fee2e2] hover:text-red-600 transition"
+                        title="Remove attachment"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-[#829c91]">
+                  PDF, documents, spreadsheets, images, or archives up to 15MB each. Survives restarts and dispatches via Ethereal SMTP.
+                </p>
+              )}
             </div>
 
             {/* Recipients */}
@@ -824,6 +1007,14 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                 <div>
                   <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Hourly cap</dt>
                   <dd className="mt-0.5 font-medium text-[#12332a]">{limit} / hr</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Attachments</dt>
+                  <dd className="mt-0.5 font-medium text-[#12332a]">
+                    {attachments.length > 0
+                      ? `${attachments.length} file(s) (${attachments.map(a => a.originalName).join(', ')})`
+                      : 'None'}
+                  </dd>
                 </div>
               </dl>
               <div className="mt-1 rounded-lg bg-[#e8f6eb] px-3 py-2 flex items-center gap-2">

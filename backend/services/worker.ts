@@ -267,7 +267,7 @@ async function reEnqueueStalledJobs() {
   // Only find genuinely stalled/orphaned jobs (> 2 minutes past run_at) whose recipients haven't completed
   const { rows: stalledJobs } = await pool.query(
     `SELECT j.*, r.email, r.first_name, r.company,
-            c.subject, c.body, c.sender_name, c.sender_email,
+            c.subject, c.body, c.html_body, c.sender_name, c.sender_email,
             c.delay_seconds, c.hourly_limit, c.user_uid as campaign_user_uid
      FROM email_jobs j
      JOIN recipients r ON r.id = j.recipient_id
@@ -301,6 +301,7 @@ async function reEnqueueStalledJobs() {
           company: job.company,
           subject: job.subject,
           body: job.body,
+          htmlBody: job.html_body,
           senderName: job.sender_name || 'ReachInbox',
           senderEmail: job.sender_email,
           delaySeconds: job.delay_seconds ?? 30,
@@ -328,7 +329,7 @@ export async function queueCampaignJobs(campaignId: string) {
   try {
     // Get campaign info
     const { rows: campaigns } = await client.query(
-      `SELECT id, user_uid, subject, body, sender_name, sender_email, scheduled_at, delay_seconds, hourly_limit
+      `SELECT id, user_uid, subject, body, html_body, sender_name, sender_email, scheduled_at, delay_seconds, hourly_limit
        FROM campaigns WHERE id = $1`,
       [campaignId]
     )
@@ -383,6 +384,7 @@ export async function queueCampaignJobs(campaignId: string) {
             company: r.company,
             subject: campaign.subject,
             body: campaign.body,
+            htmlBody: campaign.html_body,
             senderName: campaign.sender_name || 'ReachInbox',
             senderEmail: campaign.sender_email,
             delaySeconds: campaign.delay_seconds ?? 30,

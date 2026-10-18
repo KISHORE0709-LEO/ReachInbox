@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   user_uid          TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
   subject           TEXT NOT NULL,
   body              TEXT NOT NULL,
+  html_body         TEXT,
   sender_id         UUID REFERENCES sender_profiles(id) ON DELETE SET NULL,
   sender_name       TEXT,
   sender_email      TEXT,
@@ -58,12 +59,27 @@ CREATE TABLE IF NOT EXISTS recipients (
   status         TEXT NOT NULL DEFAULT 'pending'
                  CHECK (status IN ('pending','queued','sent','failed','bounced')),
   error_message  TEXT,
+  error_detail   TEXT,
+  preview_url    TEXT,
   sent_at        TIMESTAMPTZ,
   job_id         TEXT,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Jobs queue: PostgreSQL-native job table (no Redis needed)
+-- Attachments: files uploaded with a campaign, stored on disk until delivery
+CREATE TABLE IF NOT EXISTS attachments (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id    UUID NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  user_uid       TEXT NOT NULL,
+  original_name  TEXT NOT NULL,
+  stored_name    TEXT NOT NULL,
+  file_path      TEXT NOT NULL,
+  mime_type      TEXT NOT NULL,
+  file_size      BIGINT NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Jobs queue: PostgreSQL-native job table
 CREATE TABLE IF NOT EXISTS email_jobs (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   campaign_id    UUID NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
@@ -89,6 +105,7 @@ CREATE INDEX IF NOT EXISTS idx_email_jobs_campaign ON email_jobs (campaign_id);
 CREATE INDEX IF NOT EXISTS idx_recipients_campaign ON recipients (campaign_id);
 CREATE INDEX IF NOT EXISTS idx_campaigns_user ON campaigns (user_uid);
 CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns (status);
+CREATE INDEX IF NOT EXISTS idx_attachments_campaign ON attachments (campaign_id);
 
 -- Slack integrations per user
 CREATE TABLE IF NOT EXISTS slack_integrations (
@@ -125,7 +142,7 @@ export async function runMigrations() {
     console.log('[DB] Running migrations...')
     await client.query(MIGRATION_SQL)
 
-    // Ensure email_jobs allows 'queued' status and unique index on recipient_id
+    // email_jobs: allow 'queued' status + unique index on recipient_id
     await client.query(`
       ALTER TABLE email_jobs DROP CONSTRAINT IF EXISTS email_jobs_status_check;
       ALTER TABLE email_jobs ADD CONSTRAINT email_jobs_status_check
@@ -133,10 +150,30 @@ export async function runMigrations() {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_email_jobs_recipient_unique ON email_jobs (recipient_id);
     `)
 
-    // Add is_starred column to campaigns if it doesn't exist (idempotent)
+    // Idempotent column/index additions for existing installations
     await client.query(`
-      ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS is_starred BOOLEAN NOT NULL DEFAULT FALSE;
-      CREATE INDEX IF NOT EXISTS idx_campaigns_starred ON campaigns (user_uid, is_starred) WHERE is_starred = TRUE;
+      ALTER TABLE campaigns   ADD COLUMN IF NOT EXISTS is_starred  BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE campaigns   ADD COLUMN IF NOT EXISTS html_body   TEXT;
+      ALTER TABLE recipients  ADD COLUMN IF NOT EXISTS error_detail TEXT;
+      ALTER TABLE recipients  ADD COLUMN IF NOT EXISTS preview_url  TEXT;
+      CREATE INDEX IF NOT EXISTS idx_campaigns_starred
+        ON campaigns (user_uid, is_starred) WHERE is_starred = TRUE;
+    `)
+
+    // attachments table if it didn't exist before this migration run
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS attachments (
+        id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        campaign_id    UUID NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        user_uid       TEXT NOT NULL,
+        original_name  TEXT NOT NULL,
+        stored_name    TEXT NOT NULL,
+        file_path      TEXT NOT NULL,
+        mime_type      TEXT NOT NULL,
+        file_size      BIGINT NOT NULL,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_attachments_campaign ON attachments (campaign_id);
     `)
 
     console.log('[DB] Migrations complete ✓')

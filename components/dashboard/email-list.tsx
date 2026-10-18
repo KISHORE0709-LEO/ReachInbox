@@ -1,6 +1,4 @@
-'use client'
-
-import React, { useState } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import {
   Clock3,
   RotateCw,
@@ -14,8 +12,17 @@ import {
   WifiOff,
   Mail,
   Star,
+  ExternalLink,
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  TrendingUp,
+  BarChart3,
+  HelpCircle,
 } from 'lucide-react'
 import { EmailItem, SectionType } from './types'
+import { useAuth } from '@/lib/auth-context'
+import { fetchWithAuth } from '@/lib/api-client'
 
 interface EmailListProps {
   section: SectionType
@@ -46,7 +53,100 @@ export function EmailList({
   onQueryChange,
   searchSource,
 }: EmailListProps) {
+  const { user } = useAuth()
   const [filterTime, setFilterTime] = useState<'all' | 'today' | 'starred' | 'upcoming'>('all')
+
+  // Interactive Statistic Cards Drilldown State
+  const [selectedStat, setSelectedStat] = useState<'Queued' | 'Delivered' | 'Failed' | 'Delivery Rate' | null>(null)
+  const [drilldownJobs, setDrilldownJobs] = useState<any[]>([])
+  const [drilldownLoading, setDrilldownLoading] = useState(false)
+  const [drilldownError, setDrilldownError] = useState<string | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [retryNotice, setRetryNotice] = useState<string | null>(null)
+
+  const loadDrilldownJobs = useCallback(async (stat: 'Queued' | 'Delivered' | 'Failed') => {
+    if (!user) return
+    setDrilldownLoading(true)
+    setDrilldownError(null)
+
+    const catMap = {
+      Queued: 'pending',
+      Delivered: 'completed',
+      Failed: 'failed',
+    }
+
+    try {
+      const res = await fetchWithAuth(
+        `/api/queue/jobs?category=${catMap[stat]}`,
+        { method: 'GET' },
+        user
+      )
+      if (res.ok && Array.isArray(res.data?.jobs)) {
+        setDrilldownJobs(res.data.jobs)
+      } else {
+        setDrilldownError(res.data?.error || 'Failed to fetch jobs data')
+      }
+    } catch (err: any) {
+      setDrilldownError(err.message || 'Error connecting to queue service')
+    } finally {
+      setDrilldownLoading(false)
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (selectedStat && selectedStat !== 'Delivery Rate') {
+      loadDrilldownJobs(selectedStat)
+    } else {
+      setDrilldownJobs([])
+      setDrilldownError(null)
+    }
+  }, [selectedStat, loadDrilldownJobs])
+
+  const handleRetryJob = async (jobId: string) => {
+    if (!user) return
+    setRetryingId(jobId)
+    setRetryNotice(null)
+    try {
+      const res = await fetchWithAuth(`/api/queue/retry/${jobId}`, { method: 'POST' }, user)
+      if (res.ok) {
+        setRetryNotice('Job re-queued successfully!')
+        if (selectedStat && selectedStat !== 'Delivery Rate') {
+          loadDrilldownJobs(selectedStat)
+        }
+        onRefresh()
+      } else {
+        setRetryNotice(res.data?.error || 'Failed to retry job')
+      }
+    } catch {
+      setRetryNotice('Network error while retrying')
+    } finally {
+      setRetryingId(null)
+      setTimeout(() => setRetryNotice(null), 4000)
+    }
+  }
+
+  const handleRetryAllFailed = async () => {
+    if (!user) return
+    setDrilldownLoading(true)
+    setRetryNotice(null)
+    try {
+      const res = await fetchWithAuth('/api/queue/retry-all-failed', { method: 'POST' }, user)
+      if (res.ok) {
+        setRetryNotice(`Re-queued ${res.data?.count || 0} failed jobs!`)
+        if (selectedStat && selectedStat !== 'Delivery Rate') {
+          loadDrilldownJobs(selectedStat)
+        }
+        onRefresh()
+      } else {
+        setRetryNotice(res.data?.error || 'Failed to retry jobs')
+      }
+    } catch {
+      setRetryNotice('Network error while retrying')
+    } finally {
+      setDrilldownLoading(false)
+      setTimeout(() => setRetryNotice(null), 4000)
+    }
+  }
 
   const isSearchPage = section === 'Search'
 
@@ -211,29 +311,346 @@ export function EmailList({
         </div>
       )}
 
-      {/* 4. Compact Summary Cards */}
+      {/* 4. Interactive Summary Cards with Drilldown */}
       {!isSearchPage && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[
-            { label: 'Queued', value: isLoading ? '…' : String(totalScheduled), note: 'Pending dispatch', icon: <Clock3 className="size-3.5 text-[#9a6a1a]" /> },
-            { label: 'Delivered', value: isLoading ? '…' : String(totalSent), note: 'Sent successfully', icon: <CheckCircle2 className="size-3.5 text-[#2e7d5b]" /> },
-            { label: 'Failed', value: isLoading ? '…' : String(totalFailed), note: 'Need attention', icon: <span className={`size-2 rounded-full ${totalFailed > 0 ? 'bg-red-500' : 'bg-[#dbe9df]'}`} /> },
-            {
-              label: 'Delivery Rate',
-              value: isLoading ? '…' : (totalSent + totalFailed === 0 ? '—' : `${Math.round((totalSent / (totalSent + totalFailed)) * 100)}%`),
-              note: backendOnline ? 'From live data' : 'Backend offline',
-              icon: <Sparkles className="size-3.5 text-[#164b38]" />,
-            },
-          ].map(card => (
-            <div key={card.label} className="rounded-xl border border-[#e2ebe5] bg-white p-3.5 shadow-2xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">{card.label}</span>
-                {card.icon}
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              {
+                label: 'Queued' as const,
+                value: isLoading ? '…' : String(totalScheduled),
+                note: 'Click to inspect pending jobs',
+                icon: <Clock3 className="size-3.5 text-[#9a6a1a]" />,
+                badge: 'Pending',
+              },
+              {
+                label: 'Delivered' as const,
+                value: isLoading ? '…' : String(totalSent),
+                note: 'Click to inspect delivered',
+                icon: <CheckCircle2 className="size-3.5 text-[#2e7d5b]" />,
+                badge: 'Verified',
+              },
+              {
+                label: 'Failed' as const,
+                value: isLoading ? '…' : String(totalFailed),
+                note: totalFailed > 0 ? 'Click to inspect & retry' : 'Zero failures',
+                icon: <span className={`size-2 rounded-full ${totalFailed > 0 ? 'bg-red-500' : 'bg-[#dbe9df]'}`} />,
+                badge: totalFailed > 0 ? 'Action needed' : 'Clean',
+              },
+              {
+                label: 'Delivery Rate' as const,
+                value: isLoading ? '…' : (totalSent + totalFailed === 0 ? '—' : `${Math.round((totalSent / (totalSent + totalFailed)) * 100)}%`),
+                note: 'Click for formula & stats',
+                icon: <Sparkles className="size-3.5 text-[#164b38]" />,
+                badge: 'Metric',
+              },
+            ].map((card) => {
+              const isSelected = selectedStat === card.label
+
+              return (
+                <button
+                  key={card.label}
+                  type="button"
+                  onClick={() => setSelectedStat((prev) => (prev === card.label ? null : card.label))}
+                  className={`text-left w-full rounded-xl border p-3.5 transition-all cursor-pointer relative overflow-hidden focus:outline-none ${
+                    isSelected
+                      ? 'border-[#164b38] bg-[#f2faf5] ring-2 ring-[#164b38]/25 shadow-md'
+                      : 'border-[#e2ebe5] bg-white hover:border-[#cfe1d5] hover:bg-[#fbfdfb] hover:shadow-xs shadow-2xs'
+                  }`}
+                  aria-pressed={isSelected}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`text-[11px] font-semibold uppercase tracking-wider ${
+                        isSelected ? 'text-[#164b38]' : 'text-[#708a7f]'
+                      }`}
+                    >
+                      {card.label}
+                    </span>
+                    <div
+                      className={`flex size-6 items-center justify-center rounded-lg transition ${
+                        isSelected ? 'bg-[#164b38] text-white' : 'bg-[#f4f8f5] text-[#164b38]'
+                      }`}
+                    >
+                      {card.icon}
+                    </div>
+                  </div>
+
+                  <p
+                    className={`mt-1.5 text-2xl font-bold tracking-tight ${
+                      isSelected ? 'text-[#164b38]' : 'text-[#12332a]'
+                    }`}
+                  >
+                    {card.value}
+                  </p>
+
+                  <div className="mt-1 flex items-center justify-between text-[11px]">
+                    <span className="text-[#708a7f] truncate">{card.note}</span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-semibold ${
+                        isSelected
+                          ? 'bg-[#164b38] text-white'
+                          : 'bg-[#edf3ee] text-[#5c7a6e]'
+                      }`}
+                    >
+                      {isSelected ? 'Active' : card.badge}
+                    </span>
+                  </div>
+
+                  {isSelected && (
+                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-[#164b38]" />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* ─── Detail Panel for Clicked Stat Card ─────────────────────────── */}
+          {selectedStat && (
+            <div className="rounded-2xl border border-[#cfe1d5] bg-white p-4 shadow-sm animate-in fade-in slide-in-from-top-2 duration-150 space-y-3">
+              {/* Drilldown Header */}
+              <div className="flex items-center justify-between border-b border-[#edf3ee] pb-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="flex size-7 items-center justify-center rounded-lg bg-[#e8f6eb] text-[#164b38]">
+                    {selectedStat === 'Queued' ? (
+                      <Clock3 className="size-4" />
+                    ) : selectedStat === 'Delivered' ? (
+                      <CheckCircle2 className="size-4" />
+                    ) : selectedStat === 'Failed' ? (
+                      <AlertTriangle className="size-4 text-red-600" />
+                    ) : (
+                      <BarChart3 className="size-4" />
+                    )}
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#12332a]">
+                      {selectedStat === 'Queued'
+                        ? 'Queued & Scheduled Jobs'
+                        : selectedStat === 'Delivered'
+                        ? 'Successfully Delivered Emails'
+                        : selectedStat === 'Failed'
+                        ? 'Failed Dispatches & Retry Queue'
+                        : 'Delivery Rate Analysis & Mathematical Breakdown'}
+                    </h3>
+                    <p className="text-[11px] text-[#708a7f]">
+                      Live queue & PostgreSQL database breakdown
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {retryNotice && (
+                    <span className="text-xs font-semibold text-[#164b38] animate-in fade-in">
+                      {retryNotice}
+                    </span>
+                  )}
+
+                  {selectedStat === 'Failed' && totalFailed > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRetryAllFailed}
+                      disabled={drilldownLoading}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#164b38] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#1f5e47] transition disabled:opacity-50"
+                    >
+                      <RotateCw className={`size-3 ${drilldownLoading ? 'animate-spin' : ''}`} />
+                      <span>Retry All Failed</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedStat !== 'Delivery Rate') loadDrilldownJobs(selectedStat)
+                    }}
+                    disabled={drilldownLoading}
+                    className="flex size-7 items-center justify-center rounded-lg border border-[#e2ebe5] text-[#5c7a6e] hover:bg-[#f4f8f5] hover:text-[#164b38] transition"
+                    title="Refresh stat data"
+                  >
+                    <RotateCw className={`size-3.5 ${drilldownLoading ? 'animate-spin' : ''}`} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStat(null)}
+                    className="flex items-center gap-1 rounded-lg border border-[#dbe9df] bg-[#f8faf8] px-2 py-1 text-xs font-semibold text-[#5c7a6e] hover:bg-[#ebf3ed] hover:text-[#12332a] transition"
+                  >
+                    <X className="size-3.5" />
+                    <span>Return to Overview</span>
+                  </button>
+                </div>
               </div>
-              <p className="mt-1 text-xl font-semibold text-[#12332a]">{card.value}</p>
-              <p className="mt-0.5 text-[11px] text-[#708a7f]">{card.note}</p>
+
+              {/* Drilldown Content: Delivery Rate */}
+              {selectedStat === 'Delivery Rate' && (
+                <div className="space-y-4 py-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="rounded-xl border border-[#e2ebe5] bg-[#f8faf8] p-3 text-center">
+                      <p className="text-[11px] font-semibold uppercase text-[#708a7f]">Successful Dispatches</p>
+                      <p className="mt-1 text-xl font-bold text-[#2e7d5b]">{totalSent}</p>
+                      <p className="text-[10px] text-[#708a7f]">Delivered via SMTP</p>
+                    </div>
+                    <div className="rounded-xl border border-[#e2ebe5] bg-[#f8faf8] p-3 text-center">
+                      <p className="text-[11px] font-semibold uppercase text-[#708a7f]">Failed Dispatches</p>
+                      <p className="mt-1 text-xl font-bold text-red-600">{totalFailed}</p>
+                      <p className="text-[10px] text-[#708a7f]">Bounced or error</p>
+                    </div>
+                    <div className="rounded-xl border border-[#e2ebe5] bg-[#f8faf8] p-3 text-center">
+                      <p className="text-[11px] font-semibold uppercase text-[#708a7f]">Total Finished Dispatches</p>
+                      <p className="mt-1 text-xl font-bold text-[#12332a]">{totalSent + totalFailed}</p>
+                      <p className="text-[10px] text-[#708a7f]">Completed jobs</p>
+                    </div>
+                  </div>
+
+                  {/* Formula Box */}
+                  <div className="rounded-xl border border-[#c4e6ce] bg-[#e8f6eb] p-3.5 space-y-1.5 text-xs text-[#164b38]">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <HelpCircle className="size-4" />
+                      <span>Mathematical Calculation Used:</span>
+                    </div>
+                    <p className="font-mono text-sm bg-white/70 p-2 rounded border border-[#c4e6ce] text-[#12332a]">
+                      Delivery Rate = [ Total Delivered ÷ (Total Delivered + Total Failed) ] × 100%
+                    </p>
+                    <p className="text-[11px]">
+                      {totalSent + totalFailed > 0 ? (
+                        <>
+                          Current computation: [{totalSent} ÷ ({totalSent} + {totalFailed})] × 100% ={' '}
+                          <strong>{((totalSent / (totalSent + totalFailed)) * 100).toFixed(1)}%</strong>
+                        </>
+                      ) : (
+                        'No finished emails yet to compute delivery percentage.'
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Visual Progress Bar */}
+                  {totalSent + totalFailed > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#12332a]">
+                        <span>Delivery Health Gauge</span>
+                        <span className="text-[#2e7d5b]">
+                          {Math.round((totalSent / (totalSent + totalFailed)) * 100)}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full rounded-full bg-[#edf3ee] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-linear-to-r from-[#2e7d5b] to-[#164b38] transition-all duration-500"
+                          style={{
+                            width: `${Math.min(100, Math.round((totalSent / (totalSent + totalFailed)) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Drilldown Content: Queued, Delivered, or Failed Jobs */}
+              {selectedStat !== 'Delivery Rate' && (
+                <div>
+                  {drilldownLoading ? (
+                    <div className="flex items-center justify-center py-8 text-xs text-[#708a7f]">
+                      <RotateCw className="size-4 animate-spin text-[#164b38] mr-2" />
+                      <span>Fetching queue records...</span>
+                    </div>
+                  ) : drilldownError ? (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-center text-xs text-red-700">
+                      {drilldownError}
+                    </div>
+                  ) : drilldownJobs.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#dbe9df] p-6 text-center text-xs text-[#708a7f]">
+                      {selectedStat === 'Queued'
+                        ? 'No pending email jobs currently queued.'
+                        : selectedStat === 'Delivered'
+                        ? 'No delivered emails found yet.'
+                        : 'No failed deliveries! All your campaigns dispatched cleanly.'}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto rounded-xl border border-[#e2ebe5]">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-[#edf3ee] bg-[#f8faf8] text-[11px] font-semibold text-[#5c7a6e]">
+                          <tr>
+                            <th className="px-3.5 py-2">Recipient</th>
+                            <th className="px-3.5 py-2">Campaign Subject</th>
+                            <th className="px-3.5 py-2">Timestamp / Scheduled</th>
+                            <th className="px-3.5 py-2">
+                              {selectedStat === 'Failed'
+                                ? 'Error Reason'
+                                : selectedStat === 'Delivered'
+                                ? 'Ethereal Sandbox'
+                                : 'Pacing / Delay'}
+                            </th>
+                            {selectedStat === 'Failed' && (
+                              <th className="px-3.5 py-2 text-right">Action</th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#edf3ee]">
+                          {drilldownJobs.slice(0, 15).map((job) => (
+                            <tr key={job.id} className="hover:bg-[#fbfdfb] transition">
+                              <td className="px-3.5 py-2">
+                                <span className="font-semibold text-[#12332a]">
+                                  {job.recipient_email}
+                                </span>
+                                {job.recipient_name && (
+                                  <span className="block text-[10px] text-[#708a7f]">
+                                    {job.recipient_name}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-2 max-w-[200px] truncate text-[#12332a]">
+                                {job.campaign_subject || 'Outreach message'}
+                              </td>
+                              <td className="px-3.5 py-2 text-[#5c7a6e]">
+                                {job.run_at
+                                  ? new Date(job.run_at).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                    })
+                                  : 'Scheduled'}
+                              </td>
+                              <td className="px-3.5 py-2">
+                                {selectedStat === 'Failed' ? (
+                                  <span className="text-red-600 font-medium text-[11px]">
+                                    {job.error_message || job.details || 'SMTP error'}
+                                    {job.attempts ? ` (${job.attempts} of 3)` : ''}
+                                  </span>
+                                ) : selectedStat === 'Delivered' ? (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-[#164b38]">
+                                    <CheckCircle2 className="size-3 text-emerald-600" />
+                                    <span>Ethereal SMTP Delivered</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-[#2e7d5b] text-[11px] font-medium">
+                                    {job.delay_seconds ? `${job.delay_seconds}s pacing` : 'Queue slot'}
+                                  </span>
+                                )}
+                              </td>
+                              {selectedStat === 'Failed' && (
+                                <td className="px-3.5 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRetryJob(job.id)}
+                                    disabled={retryingId === job.id}
+                                    className="inline-flex items-center gap-1 rounded bg-[#164b38] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#1f5e47] disabled:opacity-50"
+                                  >
+                                    <RotateCw
+                                      className={`size-3 ${retryingId === job.id ? 'animate-spin' : ''}`}
+                                    />
+                                    <span>Retry</span>
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          ))}
+          )}
         </div>
       )}
 

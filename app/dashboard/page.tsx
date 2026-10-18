@@ -154,6 +154,14 @@ function DashboardContent() {
   const handleScheduleCampaign = useCallback(async (data: {
     subject: string
     body: string
+    html_body?: string
+    attachments?: Array<{
+      originalName: string
+      storedName: string
+      filePath: string
+      mimeType: string
+      fileSize: number
+    }>
     recipients: (string | { email: string; first_name?: string; company?: string })[]
     scheduledAt: string
     delay: number
@@ -171,6 +179,10 @@ function DashboardContent() {
       form.append('file', data.csvFile)
       form.append('subject', data.subject)
       form.append('body', data.body)
+      if (data.html_body) form.append('html_body', data.html_body)
+      if (data.attachments && data.attachments.length) {
+        form.append('attachments', JSON.stringify(data.attachments))
+      }
       form.append('scheduled_at', new Date(data.scheduledAt).toISOString())
       form.append('delay_seconds', String(data.delay))
       form.append('hourly_limit', String(data.limit))
@@ -191,6 +203,8 @@ function DashboardContent() {
         body: JSON.stringify({
           subject: data.subject,
           body: data.body,
+          html_body: data.html_body,
+          attachments: data.attachments,
           recipients: data.recipients,
           scheduled_at: data.scheduledAt ? new Date(data.scheduledAt).toISOString() : new Date().toISOString(),
           delay_seconds: data.delay,

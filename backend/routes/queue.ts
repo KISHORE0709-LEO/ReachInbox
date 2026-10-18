@@ -311,3 +311,203 @@ export async function getQueueJobs(req: AuthenticatedRequest, res: Response) {
     res.status(500).json({ error: 'Failed to fetch queue jobs' })
   }
 }
+
+/** Retry a single failed recipient / job */
+export async function retryJob(req: AuthenticatedRequest, res: Response) {
+  const { id } = req.params
+  const uid = req.user!.uid
+
+  try {
+    const recipients = await query<{
+      id: string
+      campaign_id: string
+      email: string
+      first_name: string | null
+      company: string | null
+      status: string
+    }>(
+      `SELECT r.id, r.campaign_id, r.email, r.first_name, r.company, r.status
+       FROM recipients r
+       WHERE (r.id::text = $1 OR r.id = (SELECT recipient_id FROM email_jobs WHERE id::text = $1 LIMIT 1))
+         AND r.user_uid = $2`,
+      [id, uid]
+    )
+
+    if (recipients.length === 0) {
+      return res.status(404).json({ error: 'Recipient or job not found' })
+    }
+
+    const r = recipients[0]
+    const campaigns = await query<{
+      id: string
+      subject: string
+      body: string
+      html_body: string | null
+      sender_name: string | null
+      sender_email: string
+      delay_seconds: number
+      hourly_limit: number
+    }>(
+      `SELECT id, subject, body, html_body, sender_name, sender_email, delay_seconds, hourly_limit
+       FROM campaigns WHERE id = $1`,
+      [r.campaign_id]
+    )
+
+    if (campaigns.length === 0) {
+      return res.status(404).json({ error: 'Campaign not found' })
+    }
+    const c = campaigns[0]
+
+    // Reset status in PostgreSQL
+    await query(
+      `UPDATE recipients
+       SET status = 'queued', error_message = NULL, error_detail = NULL
+       WHERE id = $1`,
+      [r.id]
+    )
+
+    await query(
+      `UPDATE email_jobs
+       SET status = 'queued', attempts = 0, error = NULL, run_at = NOW()
+       WHERE recipient_id = $1`,
+      [r.id]
+    )
+
+    // Recalculate campaign statistics
+    await query(
+      `UPDATE campaigns
+       SET sent_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'sent'),
+           failed_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'failed'),
+           status = CASE WHEN status = 'completed' THEN 'scheduled' ELSE status END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [c.id]
+    )
+
+    // Add to BullMQ with immediate execution
+    await emailQueue.add(
+      `retry_${r.id}`,
+      {
+        campaignId: c.id,
+        recipientId: r.id,
+        userUid: uid,
+        recipientEmail: r.email,
+        firstName: r.first_name,
+        company: r.company,
+        subject: c.subject,
+        body: c.body,
+        htmlBody: c.html_body,
+        senderName: c.sender_name || 'ReachInbox',
+        senderEmail: c.sender_email,
+        delaySeconds: c.delay_seconds || 30,
+        hourlyLimit: c.hourly_limit || 40,
+      },
+      {
+        jobId: `retry_${r.id}_${Date.now()}`,
+        delay: 0,
+      }
+    )
+
+    res.json({
+      success: true,
+      message: `Re-queued delivery to ${r.email}`,
+      recipientId: r.id,
+    })
+  } catch (err: any) {
+    console.error('[Queue] Retry failed:', err.message)
+    res.status(500).json({ error: 'Failed to retry job', detail: err.message })
+  }
+}
+
+/** Retry all failed recipients for the authenticated user */
+export async function retryAllFailed(req: AuthenticatedRequest, res: Response) {
+  const uid = req.user!.uid
+
+  try {
+    const failedRecipients = await query<{
+      id: string
+      campaign_id: string
+      email: string
+      first_name: string | null
+      company: string | null
+    }>(
+      `SELECT r.id, r.campaign_id, r.email, r.first_name, r.company
+       FROM recipients r
+       WHERE r.user_uid = $1 AND r.status = 'failed'
+       LIMIT 100`,
+      [uid]
+    )
+
+    if (failedRecipients.length === 0) {
+      return res.json({ success: true, count: 0, message: 'No failed recipients to retry' })
+    }
+
+    let retried = 0
+    for (const r of failedRecipients) {
+      const campaigns = await query<{
+        id: string
+        subject: string
+        body: string
+        html_body: string | null
+        sender_name: string | null
+        sender_email: string
+        delay_seconds: number
+        hourly_limit: number
+      }>(
+        `SELECT id, subject, body, html_body, sender_name, sender_email, delay_seconds, hourly_limit
+         FROM campaigns WHERE id = $1`,
+        [r.campaign_id]
+      )
+
+      if (campaigns.length > 0) {
+        const c = campaigns[0]
+        await query(
+          `UPDATE recipients
+           SET status = 'queued', error_message = NULL, error_detail = NULL
+           WHERE id = $1`,
+          [r.id]
+        )
+        await query(
+          `UPDATE email_jobs
+           SET status = 'queued', attempts = 0, error = NULL, run_at = NOW()
+           WHERE recipient_id = $1`,
+          [r.id]
+        )
+
+        await emailQueue.add(
+          `retry_${r.id}`,
+          {
+            campaignId: c.id,
+            recipientId: r.id,
+            userUid: uid,
+            recipientEmail: r.email,
+            firstName: r.first_name,
+            company: r.company,
+            subject: c.subject,
+            body: c.body,
+            htmlBody: c.html_body,
+            senderName: c.sender_name || 'ReachInbox',
+            senderEmail: c.sender_email,
+            delaySeconds: c.delay_seconds || 30,
+            hourlyLimit: c.hourly_limit || 40,
+          },
+          {
+            jobId: `retry_${r.id}_${Date.now()}`,
+            delay: retried * 2000, // stagger retries
+          }
+        )
+        retried++
+      }
+    }
+
+    res.json({
+      success: true,
+      count: retried,
+      message: `Re-queued ${retried} failed jobs`,
+    })
+  } catch (err: any) {
+    console.error('[Queue] Retry-all failed:', err.message)
+    res.status(500).json({ error: 'Failed to retry jobs', detail: err.message })
+  }
+}
+

@@ -26,7 +26,13 @@ import {
   upload,
 } from './routes/campaigns'
 import { handleWritingAssistant, handleRephraseEmail } from './routes/writing'
-import { getQueueStats, getQueueJobs, searchAll } from './routes/queue'
+import { getQueueStats, getQueueJobs, searchAll, retryJob, retryAllFailed } from './routes/queue'
+import {
+  attachmentUpload,
+  handleUploadAttachments,
+  downloadAttachment,
+  previewAttachment,
+} from './routes/attachments'
 import {
   getSlackStatus,
   getSlackOAuthUrl,
@@ -88,6 +94,7 @@ app.use('/api/search', authenticateFirebaseToken)
 app.use('/api/slack', authenticateFirebaseToken)
 app.use('/api/writing-assistant', authenticateFirebaseToken)
 app.use('/api/smart-compose', authenticateFirebaseToken)
+app.use('/api/attachments', authenticateFirebaseToken)
 
 // User / auth
 app.get('/api/me', upsertUser)
@@ -112,14 +119,21 @@ app.patch('/api/campaigns/:id/pause', pauseCampaign)
 app.patch('/api/campaigns/:id/resume', resumeCampaign)
 app.patch('/api/campaigns/:id/star', toggleStarCampaign)
 
+// Attachments
+app.post('/api/attachments/upload', attachmentUpload.array('files', 10), handleUploadAttachments)
+app.get('/api/attachments/:id/download', downloadAttachment)
+app.get('/api/attachments/:id/preview', previewAttachment)
+
 // Smart Compose Writing Assistant
 app.post('/api/writing-assistant', handleWritingAssistant)
 app.post('/api/writing-assistant/rephrase', handleRephraseEmail)
 app.post('/api/smart-compose', handleWritingAssistant)
 
-// Queue monitor
+// Queue monitor & Retry
 app.get('/api/queue/stats', getQueueStats)
 app.get('/api/queue/jobs', getQueueJobs)
+app.post('/api/queue/retry/:id', retryJob)
+app.post('/api/queue/retry-all-failed', retryAllFailed)
 
 // Search
 app.get('/api/search', searchAll)

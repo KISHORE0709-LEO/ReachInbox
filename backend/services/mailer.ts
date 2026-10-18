@@ -1,8 +1,15 @@
 import nodemailer, { Transporter } from 'nodemailer'
+import fs from 'fs'
 import dotenv from 'dotenv'
 
 dotenv.config({ path: '.env.local' })
 dotenv.config()
+
+export interface AttachmentRef {
+  filename: string
+  path: string
+  contentType: string
+}
 
 export interface MailOptions {
   from: string
@@ -10,6 +17,7 @@ export interface MailOptions {
   subject: string
   text: string
   html?: string
+  attachments?: AttachmentRef[]
 }
 
 export interface SendResult {
@@ -30,7 +38,6 @@ async function getTransporter(): Promise<Transporter> {
   const smtpPort = Number(process.env.SMTP_PORT) || 587
 
   if (smtpHost && smtpUser && smtpPass) {
-    // Use production SMTP if configured
     _transporter = nodemailer.createTransport({
       host: smtpHost,
       port: smtpPort,
@@ -39,7 +46,6 @@ async function getTransporter(): Promise<Transporter> {
     })
     console.log(`[Mailer] Using SMTP: ${smtpHost}:${smtpPort}`)
   } else {
-    // Fall back to Ethereal test account
     const testAccount = await nodemailer.createTestAccount()
     _transporter = nodemailer.createTransport({
       host: 'smtp.ethereal.email',
@@ -59,12 +65,28 @@ async function getTransporter(): Promise<Transporter> {
 export async function sendEmail(options: MailOptions): Promise<SendResult> {
   try {
     const transporter = await getTransporter()
+
+    // Build nodemailer attachments array — filter out missing files
+    const attachments = (options.attachments || [])
+      .filter((a) => {
+        try { return fs.existsSync(a.path) } catch { return false }
+      })
+      .map((a) => ({
+        filename: a.filename,
+        path: a.path,
+        contentType: a.contentType,
+      }))
+
+    const htmlBody = options.html
+      || `<div style="font-family:sans-serif;line-height:1.6;color:#222;">${options.text.replace(/\n/g, '<br/>')}</div>`
+
     const info = await transporter.sendMail({
       from: options.from,
       to: options.to,
       subject: options.subject,
       text: options.text,
-      html: options.html || `<pre style="font-family:sans-serif">${options.text}</pre>`,
+      html: htmlBody,
+      attachments: attachments.length ? attachments : undefined,
     })
 
     const preview = nodemailer.getTestMessageUrl(info)
