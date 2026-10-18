@@ -25,7 +25,7 @@ import {
   toggleStarCampaign,
   upload,
 } from './routes/campaigns'
-import { handleWritingAssistant } from './routes/writing'
+import { handleWritingAssistant, handleRephraseEmail } from './routes/writing'
 import { getQueueStats, getQueueJobs, searchAll } from './routes/queue'
 import {
   getSlackStatus,
@@ -103,6 +103,7 @@ app.patch('/api/campaigns/:id/star', toggleStarCampaign)
 
 // Smart Compose Writing Assistant
 app.post('/api/writing-assistant', handleWritingAssistant)
+app.post('/api/writing-assistant/rephrase', handleRephraseEmail)
 app.post('/api/smart-compose', handleWritingAssistant)
 
 // Queue monitor

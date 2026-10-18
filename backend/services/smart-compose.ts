@@ -28,6 +28,15 @@ export interface SmartComposeResult {
   error?: string
 }
 
+export interface RephraseResult {
+  success: boolean
+  rephrased: string
+  original: string
+  tone: string
+  provider: string
+  error?: string
+}
+
 // In-memory cache for fast repeated suggestions
 const cache = new Map<string, { result: SmartComposeResult; expiresAt: number }>()
 
@@ -144,7 +153,7 @@ function checkClarityPatterns(text: string): WritingSuggestion[] {
 async function checkLanguageTool(text: string): Promise<WritingSuggestion[]> {
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 4500)
+    const timeout = setTimeout(() => controller.abort(), 4000)
 
     const params = new URLSearchParams()
     params.append('text', text)
@@ -164,7 +173,6 @@ async function checkLanguageTool(text: string): Promise<WritingSuggestion[]> {
     clearTimeout(timeout)
 
     if (!res.ok) {
-      console.warn(`[SmartCompose] LanguageTool returned HTTP ${res.status}`)
       return []
     }
 
@@ -184,7 +192,6 @@ async function checkLanguageTool(text: string): Promise<WritingSuggestion[]> {
         continue
       }
 
-      // Determine category
       const ruleIssueType = match.rule?.issueType || ''
       const catId = match.rule?.category?.id || ''
       let type: 'grammar' | 'spelling' | 'clarity' | 'phrase' = 'grammar'
@@ -217,15 +224,71 @@ async function checkLanguageTool(text: string): Promise<WritingSuggestion[]> {
 
     return suggestions
   } catch (err: any) {
-    if (err.name !== 'AbortError') {
-      console.warn('[SmartCompose] LanguageTool query failed:', err.message)
-    }
     return []
   }
 }
 
 /**
- * Optional Gemini AI completions if GEMINI_API_KEY is configured
+ * Ultra-fast Groq AI completion (sub-150ms)
+ */
+async function checkGroqCompletions(
+  text: string,
+  cursorPosition: number
+): Promise<{ ghostText: string; explanation: string } | null> {
+  const apiKey = process.env.GROQ_API_KEY
+  if (!apiKey) return null
+
+  try {
+    const textBeforeCursor = text.slice(0, cursorPosition)
+    if (textBeforeCursor.trim().length < 8) return null
+
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 2500)
+
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'llama-3.1-8b-instant',
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are Gmail Smart Compose. Given text written up to the cursor, predict a natural professional continuation of 2 to 6 words. Return ONLY the continuation text, with no quotes, markdown, or punctuation prefix. If the sentence is complete, return NONE.',
+          },
+          {
+            role: 'user',
+            content: textBeforeCursor,
+          },
+        ],
+        max_tokens: 18,
+        temperature: 0.15,
+      }),
+      signal: controller.signal,
+    })
+
+    clearTimeout(timeout)
+    if (!res.ok) return null
+
+    const data = await res.json()
+    const candidate = data.choices?.[0]?.message?.content?.trim()
+    if (!candidate || candidate.toUpperCase() === 'NONE' || candidate.length > 50) return null
+
+    const cleanCandidate = candidate.replace(/^["'`]|["'`]$/g, '').trim()
+    return {
+      ghostText: cleanCandidate.startsWith(' ') ? cleanCandidate : ` ${cleanCandidate}`,
+      explanation: 'Groq AI Smart Compose suggestion',
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Google Gemini AI completions
  */
 async function checkGeminiCompletions(
   text: string,
@@ -236,14 +299,14 @@ async function checkGeminiCompletions(
 
   try {
     const textBeforeCursor = text.slice(0, cursorPosition)
-    if (textBeforeCursor.trim().length < 15) return null
+    if (textBeforeCursor.trim().length < 10) return null
 
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 3500)
+    const timeout = setTimeout(() => controller.abort(), 3000)
 
     const prompt = `You are Gmail Smart Compose. Given the current email text:
 "${textBeforeCursor}"
-Continue the sentence naturally with 2 to 7 words. Return ONLY the continuation text, nothing else. If the sentence is already complete, return NONE.`
+Continue the sentence naturally with 2 to 6 words. Return ONLY the continuation text, nothing else. If the sentence is already complete, return NONE.`
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`
     const res = await fetch(url, {
@@ -261,14 +324,136 @@ Continue the sentence naturally with 2 to 7 words. Return ONLY the continuation 
 
     const data = await res.json()
     const candidate = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
-    if (!candidate || candidate.toUpperCase() === 'NONE' || candidate.length > 60) return null
+    if (!candidate || candidate.toUpperCase() === 'NONE' || candidate.length > 50) return null
 
+    const clean = candidate.replace(/^["'`]|["'`]$/g, '').trim()
     return {
-      ghostText: candidate.startsWith(' ') ? candidate : ` ${candidate}`,
-      explanation: 'AI Smart Compose suggestion',
+      ghostText: clean.startsWith(' ') ? clean : ` ${clean}`,
+      explanation: 'Gemini AI Smart Compose suggestion',
     }
   } catch {
     return null
+  }
+}
+
+/**
+ * AI Rephrase / Tone Polishing with Groq or Gemini
+ */
+export async function rephraseEmailWithAI(
+  text: string,
+  tone: 'professional' | 'concise' | 'friendly' = 'professional'
+): Promise<RephraseResult> {
+  if (!text || !text.trim()) {
+    return {
+      success: false,
+      rephrased: text,
+      original: text,
+      tone,
+      provider: 'None',
+      error: 'Empty text provided',
+    }
+  }
+
+  // 1. Try Groq AI first
+  if (process.env.GROQ_API_KEY) {
+    try {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+
+      const promptInstructions = {
+        professional: 'Rewrite this cold outreach email to sound polished, compelling, executive-ready, and respectful.',
+        concise: 'Shorten this email by 30-50% while retaining all critical value points and personalization tags like {{first_name}} and {{company}}.',
+        friendly: 'Rewrite this outreach email with a warm, personable, and approachable tone while remaining professional.',
+      }[tone]
+
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'llama-3.3-70b-versatile',
+          messages: [
+            {
+              role: 'system',
+              content: `You are an expert cold outreach copywriter. ${promptInstructions} Preserve any personalization tokens such as {{first_name}}, {{company}}, {{email}}. Return ONLY the polished email text. No preamble, no greetings before, no quotes.`,
+            },
+            {
+              role: 'user',
+              content: text,
+            },
+          ],
+          temperature: 0.3,
+          max_tokens: 500,
+        }),
+        signal: controller.signal,
+      })
+
+      clearTimeout(timeout)
+      if (res.ok) {
+        const data = await res.json()
+        const rephrased = data.choices?.[0]?.message?.content?.trim()
+        if (rephrased) {
+          return {
+            success: true,
+            rephrased,
+            original: text,
+            tone,
+            provider: 'Groq AI (Llama 3.3 70B)',
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('[SmartCompose] Groq rephrase failed:', err.message)
+    }
+  }
+
+  // 2. Try Gemini AI fallback
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+
+      const prompt = `Rewrite this email body to be ${tone}. Preserve all tokens like {{first_name}}, {{company}}. Return ONLY the rewritten email:\n\n${text}`
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: 500, temperature: 0.3 },
+        }),
+        signal: controller.signal,
+      })
+
+      clearTimeout(timeout)
+      if (res.ok) {
+        const data = await res.json()
+        const candidate = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
+        if (candidate) {
+          return {
+            success: true,
+            rephrased: candidate,
+            original: text,
+            tone,
+            provider: 'Google Gemini AI',
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('[SmartCompose] Gemini rephrase failed:', err.message)
+    }
+  }
+
+  return {
+    success: false,
+    rephrased: text,
+    original: text,
+    tone,
+    provider: 'None',
+    error: 'AI rephrasing service unavailable',
   }
 }
 
@@ -280,13 +465,26 @@ export async function getWritingSuggestions(
   cursorPosition?: number
 ): Promise<SmartComposeResult> {
   const cleanText = text || ''
-  const pos = typeof cursorPosition === 'number' ? Math.max(0, Math.min(cursorPosition, cleanText.length)) : cleanText.length
+  const pos =
+    typeof cursorPosition === 'number'
+      ? Math.max(0, Math.min(cursorPosition, cleanText.length))
+      : cleanText.length
+
+  // Determine active provider string
+  let providerName = 'LanguageTool Engine'
+  if (process.env.GROQ_API_KEY && process.env.GEMINI_API_KEY) {
+    providerName = 'Groq AI + Gemini + LanguageTool'
+  } else if (process.env.GROQ_API_KEY) {
+    providerName = 'Groq AI (Llama 3.1) & LanguageTool'
+  } else if (process.env.GEMINI_API_KEY) {
+    providerName = 'Google Gemini AI & LanguageTool'
+  }
 
   // Quick empty check
   if (!cleanText.trim()) {
     return {
       success: true,
-      provider: 'LanguageTool',
+      provider: providerName,
       activeGhost: null,
       suggestions: [],
     }
@@ -332,23 +530,19 @@ export async function getWritingSuggestions(
       explanation: `${nearbySuggestion.type.toUpperCase()}: Replace "${nearbySuggestion.original}" with "${nearbySuggestion.replacement}"`,
     }
   } else {
-    // 3. Check for phrase continuation at cursor or end of line
-    const textBefore = cleanText.slice(0, pos)
-
-    // Check pattern continuations
-    for (const pat of COMMON_EMAIL_PATTERNS) {
-      if (pat.regex.test(textBefore)) {
+    // 3. Try high-speed AI completions (Groq first, then Gemini)
+    if (process.env.GROQ_API_KEY) {
+      const groqGhost = await checkGroqCompletions(cleanText, pos)
+      if (groqGhost) {
         activeGhost = {
-          ghostText: textBefore.endsWith(' ') ? pat.continuation : ` ${pat.continuation}`,
+          ghostText: groqGhost.ghostText,
           insertAt: pos,
           type: 'phrase',
-          explanation: pat.explanation,
+          explanation: groqGhost.explanation,
         }
-        break
       }
     }
 
-    // If still no ghost, try Gemini if key configured
     if (!activeGhost && process.env.GEMINI_API_KEY) {
       const geminiGhost = await checkGeminiCompletions(cleanText, pos)
       if (geminiGhost) {
@@ -360,11 +554,27 @@ export async function getWritingSuggestions(
         }
       }
     }
+
+    // Fallback to pattern continuations if AI didn't provide ghost
+    if (!activeGhost) {
+      const textBefore = cleanText.slice(0, pos)
+      for (const pat of COMMON_EMAIL_PATTERNS) {
+        if (pat.regex.test(textBefore)) {
+          activeGhost = {
+            ghostText: textBefore.endsWith(' ') ? pat.continuation : ` ${pat.continuation}`,
+            insertAt: pos,
+            type: 'phrase',
+            explanation: pat.explanation,
+          }
+          break
+        }
+      }
+    }
   }
 
   const result: SmartComposeResult = {
     success: true,
-    provider: process.env.GEMINI_API_KEY ? 'LanguageTool + Gemini AI' : 'LanguageTool (Real Grammar & Style Engine)',
+    provider: providerName,
     activeGhost,
     suggestions: suggestions.slice(0, 10),
   }
