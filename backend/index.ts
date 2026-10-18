@@ -22,9 +22,11 @@ import {
   createCampaignWithCSV,
   pauseCampaign,
   resumeCampaign,
+  toggleStarCampaign,
   upload,
 } from './routes/campaigns'
-import { getQueueStats, searchAll } from './routes/queue'
+import { handleWritingAssistant } from './routes/writing'
+import { getQueueStats, getQueueJobs, searchAll } from './routes/queue'
 import {
   getSlackStatus,
   getSlackOAuthUrl,
@@ -73,6 +75,8 @@ app.use('/api/campaigns', authenticateFirebaseToken)
 app.use('/api/queue', authenticateFirebaseToken)
 app.use('/api/search', authenticateFirebaseToken)
 app.use('/api/slack', authenticateFirebaseToken)
+app.use('/api/writing-assistant', authenticateFirebaseToken)
+app.use('/api/smart-compose', authenticateFirebaseToken)
 
 // User / auth
 app.get('/api/me', upsertUser)
@@ -95,9 +99,15 @@ app.post('/api/campaigns', createCampaign)
 app.post('/api/campaigns/upload', upload.single('file'), createCampaignWithCSV)
 app.patch('/api/campaigns/:id/pause', pauseCampaign)
 app.patch('/api/campaigns/:id/resume', resumeCampaign)
+app.patch('/api/campaigns/:id/star', toggleStarCampaign)
+
+// Smart Compose Writing Assistant
+app.post('/api/writing-assistant', handleWritingAssistant)
+app.post('/api/smart-compose', handleWritingAssistant)
 
 // Queue monitor
 app.get('/api/queue/stats', getQueueStats)
+app.get('/api/queue/jobs', getQueueJobs)
 
 // Search
 app.get('/api/search', searchAll)

@@ -15,6 +15,7 @@ import {
   FileText,
   Trash2,
 } from 'lucide-react'
+import { SmartComposeEditor } from './smart-compose-editor'
 
 interface RecipientPreview {
   email: string
@@ -112,11 +113,84 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
   const [csvFile, setCsvFile] = useState<File | null>(null)
   const [csvPreview, setCsvPreview] = useState<RecipientPreview[]>([])
   const [csvError, setCsvError] = useState('')
-  const [startDate, setStartDate] = useState(defaultScheduledAt)
   const [delay, setDelay] = useState(30)
   const [limit, setLimit] = useState(40)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
+
+  // Date & Time picker state (AM/PM & 24h aware with timezone)
+  const [timeMode, setTimeMode] = useState<'12h' | '24h'>('12h')
+  const [datePart, setDatePart] = useState(() => {
+    const d = new Date(Date.now() + 30 * 60000)
+    return d.toISOString().slice(0, 10)
+  })
+  const [hourPart, setHourPart] = useState<number>(() => {
+    const d = new Date(Date.now() + 30 * 60000)
+    const h = d.getHours()
+    return h % 12 === 0 ? 12 : h % 12
+  })
+  const [minutePart, setMinutePart] = useState<number>(() => {
+    const d = new Date(Date.now() + 30 * 60000)
+    return Math.floor(d.getMinutes() / 5) * 5
+  })
+  const [periodPart, setPeriodPart] = useState<'AM' | 'PM'>(() => {
+    const d = new Date(Date.now() + 30 * 60000)
+    return d.getHours() >= 12 ? 'PM' : 'AM'
+  })
+  const [h24Part, setH24Part] = useState<number>(() => {
+    const d = new Date(Date.now() + 30 * 60000)
+    return d.getHours()
+  })
+
+  const timezoneInfo = React.useMemo(() => {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
+      const offsetMin = -new Date().getTimezoneOffset()
+      const sign = offsetMin >= 0 ? '+' : '-'
+      const h = Math.floor(Math.abs(offsetMin) / 60)
+      const m = Math.abs(offsetMin) % 60
+      return `${tz} (UTC${sign}${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')})`
+    } catch {
+      return 'Local Time'
+    }
+  }, [])
+
+  const scheduledDateObj = React.useMemo(() => {
+    try {
+      const [y, m, d] = (datePart || new Date().toISOString().slice(0, 10)).split('-').map(Number)
+      let finalHour = 0
+      if (timeMode === '12h') {
+        const raw = hourPart % 12
+        finalHour = periodPart === 'PM' ? raw + 12 : raw
+      } else {
+        finalHour = Math.min(23, Math.max(0, h24Part))
+      }
+      return new Date(y, m - 1, d, finalHour, minutePart, 0)
+    } catch {
+      return new Date(Date.now() + 30 * 60000)
+    }
+  }, [datePart, hourPart, minutePart, periodPart, h24Part, timeMode])
+
+  const applyPreset = useCallback((minutesFromNow: number) => {
+    const d = new Date(Date.now() + minutesFromNow * 60000)
+    setDatePart(d.toISOString().slice(0, 10))
+    const h = d.getHours()
+    setHourPart(h % 12 === 0 ? 12 : h % 12)
+    setH24Part(h)
+    setPeriodPart(h >= 12 ? 'PM' : 'AM')
+    setMinutePart(d.getMinutes())
+  }, [])
+
+  const applyTomorrowMorning = useCallback(() => {
+    const d = new Date()
+    d.setDate(d.getDate() + 1)
+    d.setHours(9, 0, 0, 0)
+    setDatePart(d.toISOString().slice(0, 10))
+    setHourPart(9)
+    setH24Part(9)
+    setPeriodPart('AM')
+    setMinutePart(0)
+  }, [])
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -215,7 +289,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
           first_name: r.first_name,
           company: r.company,
         })),
-        scheduledAt: startDate,
+        scheduledAt: scheduledDateObj.toISOString(),
         delay,
         limit,
         senderName: senderName.trim() || undefined,
@@ -241,7 +315,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
     setCsvFile(null)
     setCsvPreview([])
     setCsvError('')
-    setStartDate(defaultScheduledAt())
+    applyPreset(30)
     setDelay(30)
     setLimit(40)
     setSubmitError('')
@@ -353,15 +427,14 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
               <label className="block text-xs font-semibold text-[#3b5749] mb-1.5">
                 Message Body <span className="text-red-500">*</span>
               </label>
-              <textarea
+              <SmartComposeEditor
                 rows={5}
                 value={body}
-                onChange={e => setBody(e.target.value)}
+                onChange={setBody}
                 placeholder={"Hi {{first_name}},\n\nThought your team at {{company}} might find this useful…\n\nBest,\nYour Name"}
-                className="w-full rounded-lg border border-[#dbe9df] bg-[#fdfefe] px-3.5 py-2.5 text-sm text-[#12332a] placeholder:text-[#829c91] outline-none transition focus:border-[#164b38] focus:bg-white focus:ring-1 focus:ring-[#164b38]/20"
               />
               <p className="mt-1 text-[11px] text-[#829c91]">
-                Use <code className="text-[#2e7d5b]">{'{{first_name}}'}</code>, <code className="text-[#2e7d5b]">{'{{company}}'}</code>, <code className="text-[#2e7d5b]">{'{{email}}'}</code> for personalization
+                Use <code className="text-[#2e7d5b]">{'{{first_name}}'}</code>, <code className="text-[#2e7d5b]">{'{{company}}'}</code>, <code className="text-[#2e7d5b]">{'{{email}}'}</code> for personalization · Press <kbd className="font-mono bg-[#edf3ee] px-1 py-0.2 rounded text-[10px] text-[#285841]">Tab</kbd> to accept writing suggestions
               </p>
             </div>
 
@@ -440,21 +513,165 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
               )}
             </div>
 
-            {/* Delivery Controls */}
-            <div className="rounded-xl border border-[#edf3ee] bg-[#fbfdfb] p-4">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
-                Delivery Pacing
-              </span>
-              <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-[#476356] mb-1">Start Date / Time</label>
+            {/* Delivery Controls & Unambiguous Time Picker */}
+            <div className="rounded-xl border border-[#edf3ee] bg-[#fbfdfb] p-4 space-y-4">
+              <div className="flex items-center justify-between border-b border-[#edf3ee] pb-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">
+                  Schedule Start & Delivery Pacing
+                </span>
+                <span className="text-[10px] font-medium text-[#2e7d5b] bg-[#edf7f1] px-2 py-0.5 rounded-md">
+                  {timezoneInfo}
+                </span>
+              </div>
+
+              {/* Quick Presets */}
+              <div>
+                <label className="block text-[11px] font-medium text-[#476356] mb-1.5">Quick Presets</label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applyPreset(1)}
+                    className="rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1 text-[11px] font-medium text-[#285841] hover:bg-[#edf7f1] transition"
+                  >
+                    Send Now (+1m)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset(15)}
+                    className="rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1 text-[11px] font-medium text-[#285841] hover:bg-[#edf7f1] transition"
+                  >
+                    In 15 Mins
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset(60)}
+                    className="rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1 text-[11px] font-medium text-[#285841] hover:bg-[#edf7f1] transition"
+                  >
+                    In 1 Hour
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyTomorrowMorning}
+                    className="rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1 text-[11px] font-medium text-[#285841] hover:bg-[#edf7f1] transition"
+                  >
+                    Tomorrow 9:00 AM
+                  </button>
+                </div>
+              </div>
+
+              {/* Start Date & Time Controls */}
+              <div className="grid gap-3 sm:grid-cols-12 items-end">
+                {/* Date */}
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-medium text-[#476356] mb-1">Date</label>
                   <input
-                    type="datetime-local"
-                    value={startDate}
-                    onChange={e => setStartDate(e.target.value)}
+                    type="date"
+                    value={datePart}
+                    onChange={e => setDatePart(e.target.value)}
                     className="w-full rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                   />
                 </div>
+
+                {/* Time Mode & Pickers */}
+                <div className="sm:col-span-7">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-medium text-[#476356]">Start Time</label>
+                    <div className="flex rounded-md border border-[#dbe9df] bg-[#edf3ee] p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setTimeMode('12h')}
+                        className={`px-1.5 py-0.5 rounded font-medium ${timeMode === '12h' ? 'bg-white text-[#164b38] shadow-2xs font-semibold' : 'text-[#708a7f]'}`}
+                      >
+                        12h (AM/PM)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTimeMode('24h')}
+                        className={`px-1.5 py-0.5 rounded font-medium ${timeMode === '24h' ? 'bg-white text-[#164b38] shadow-2xs font-semibold' : 'text-[#708a7f]'}`}
+                      >
+                        24h
+                      </button>
+                    </div>
+                  </div>
+
+                  {timeMode === '12h' ? (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={hourPart}
+                        onChange={e => setHourPart(Number(e.target.value))}
+                        className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(h => (
+                          <option key={h} value={h}>{String(h).padStart(2, '0')}</option>
+                        ))}
+                      </select>
+                      <span className="text-xs font-bold text-[#708a7f]">:</span>
+                      <select
+                        value={minutePart}
+                        onChange={e => setMinutePart(Number(e.target.value))}
+                        className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                      >
+                        {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(m => (
+                          <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
+                        ))}
+                      </select>
+                      <div className="flex rounded-lg border border-[#dbe9df] overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPeriodPart('AM')}
+                          className={`px-2.5 py-1.5 text-xs font-bold transition ${periodPart === 'AM' ? 'bg-[#164b38] text-white' : 'bg-white text-[#476356] hover:bg-[#edf7f1]'}`}
+                        >
+                          AM
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPeriodPart('PM')}
+                          className={`px-2.5 py-1.5 text-xs font-bold transition ${periodPart === 'PM' ? 'bg-[#164b38] text-white' : 'bg-white text-[#476356] hover:bg-[#edf7f1]'}`}
+                        >
+                          PM
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={h24Part}
+                        onChange={e => setH24Part(Number(e.target.value))}
+                        className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                      >
+                        {[...Array(24)].map((_, h) => (
+                          <option key={h} value={h}>{String(h).padStart(2, '0')}:00 ({h % 12 === 0 ? 12 : h % 12} {h >= 12 ? 'PM' : 'AM'})</option>
+                        ))}
+                      </select>
+                      <span className="text-xs font-bold text-[#708a7f]">:</span>
+                      <select
+                        value={minutePart}
+                        onChange={e => setMinutePart(Number(e.target.value))}
+                        className="flex-1 rounded-lg border border-[#dbe9df] bg-white px-2 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
+                      >
+                        {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(m => (
+                          <option key={m} value={m}>{String(m).padStart(2, '0')}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Unambiguous confirmation badge */}
+              <div className="rounded-lg bg-[#f0f8f2] border border-[#cfe1d5] p-2 flex items-center gap-2">
+                <Clock3 className="size-3.5 text-[#2e7d5b] shrink-0" />
+                <p className="text-[11px] text-[#164b38] leading-tight">
+                  Scheduled for: <strong>{scheduledDateObj.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</strong> at{' '}
+                  <strong className="underline decoration-[#2e7d5b] decoration-2 underline-offset-2">
+                    {scheduledDateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}
+                  </strong>{' '}
+                  ({scheduledDateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}) · {timezoneInfo}
+                </p>
+              </div>
+
+              {/* Rate & Delay Limits */}
+              <div className="grid gap-3 sm:grid-cols-2 pt-1 border-t border-[#edf3ee]">
                 <div>
                   <label className="block text-[11px] font-medium text-[#476356] mb-1">Delay Between Sends (sec)</label>
                   <input
@@ -464,6 +681,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                     onChange={e => setDelay(Math.max(5, Number(e.target.value)))}
                     className="w-full rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                   />
+                  <span className="text-[10px] text-[#708a7f]">Minimum delay (e.g. 5s for bulk outreach)</span>
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-[#476356] mb-1">Hourly Limit</label>
@@ -474,6 +692,7 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                     onChange={e => setLimit(Math.max(1, Number(e.target.value)))}
                     className="w-full rounded-lg border border-[#dbe9df] bg-white px-2.5 py-1.5 text-xs text-[#12332a] outline-none focus:border-[#164b38]"
                   />
+                  <span className="text-[10px] text-[#708a7f]">Max emails dispatched per 60-min window</span>
                 </div>
               </div>
             </div>
@@ -525,9 +744,11 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Start</dt>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">Start Time</dt>
                   <dd className="mt-0.5 font-medium text-[#12332a]">
-                    {startDate ? new Date(startDate).toLocaleString() : 'Immediately'}
+                    {scheduledDateObj.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })} at{' '}
+                    <strong>{scheduledDateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}</strong>{' '}
+                    ({scheduledDateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}) · {timezoneInfo}
                   </dd>
                 </div>
                 <div>
@@ -543,8 +764,8 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
                 <Clock3 className="size-3.5 text-[#2e7d5b] shrink-0" />
                 <p className="text-[11px] text-[#285841]">
                   Estimated dispatch time: <strong>~{estimatedMinutes} minutes</strong> · completes around{' '}
-                  {startDate
-                    ? new Date(new Date(startDate).getTime() + estimatedMinutes * 60000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  {scheduledDateObj
+                    ? new Date(scheduledDateObj.getTime() + estimatedMinutes * 60000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })
                     : 'N/A'}
                 </p>
               </div>

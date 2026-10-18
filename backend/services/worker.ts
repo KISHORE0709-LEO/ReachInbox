@@ -264,7 +264,7 @@ export function stopWorker() {
  * BullMQ is the source of truth for delivery; PostgreSQL is the persistence layer.
  */
 async function reEnqueueStalledJobs() {
-  // Find jobs that have been 'pending' for > 30s (missed by BullMQ)
+  // Only find genuinely stalled/orphaned jobs (> 2 minutes past run_at) whose recipients haven't completed
   const { rows: stalledJobs } = await pool.query(
     `SELECT j.*, r.email, r.first_name, r.company,
             c.subject, c.body, c.sender_name, c.sender_email,
@@ -273,8 +273,8 @@ async function reEnqueueStalledJobs() {
      JOIN recipients r ON r.id = j.recipient_id
      JOIN campaigns c ON c.id = j.campaign_id
      WHERE j.status = 'pending'
-       AND j.run_at <= NOW()
-       AND j.created_at < NOW() - INTERVAL '30 seconds'
+       AND r.status NOT IN ('sent', 'failed')
+       AND j.run_at <= NOW() - INTERVAL '2 minutes'
      LIMIT 20`
   )
 
@@ -285,7 +285,11 @@ async function reEnqueueStalledJobs() {
 
   for (const job of stalledJobs) {
     try {
-      // Only add if not already in BullMQ (idempotent jobId)
+      // Mark as queued immediately to prevent repeated re-enqueueing on every poll tick
+      await pool.query(
+        `UPDATE email_jobs SET status = 'queued' WHERE id = $1`,
+        [job.id]
+      )
       await emailQueue.add(
         `send_${job.recipient_id}`,
         {
@@ -355,9 +359,9 @@ export async function queueCampaignJobs(campaignId: string) {
       const r = recipients[i]
       const runAt = new Date(baseTime + i * delayMs)
       await client.query(
-        `INSERT INTO email_jobs (campaign_id, recipient_id, user_uid, run_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT DO NOTHING`,
+        `INSERT INTO email_jobs (campaign_id, recipient_id, user_uid, run_at, status)
+         VALUES ($1, $2, $3, $4, 'queued')
+         ON CONFLICT (recipient_id) DO UPDATE SET status = 'queued', run_at = EXCLUDED.run_at`,
         [campaignId, r.id, r.user_uid, runAt]
       )
       await client.query(

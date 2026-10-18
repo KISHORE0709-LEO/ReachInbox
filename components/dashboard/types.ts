@@ -6,6 +6,7 @@ export interface EmailItem {
   body?: string
   time: string
   status: 'Scheduled' | 'Sent' | 'Failed'
+  isStarred?: boolean
   recipientsCount?: number
   sentCount?: number
   failedCount?: number
@@ -18,6 +19,7 @@ export type SectionType =
   | 'Scheduled'
   | 'Sent'
   | 'Failed'
+  | 'Starred'
   | 'Queue monitor'
   | 'Settings'
   | 'Search'

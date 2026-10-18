@@ -33,7 +33,10 @@ export async function listCampaigns(req: AuthenticatedRequest, res: Response) {
   let whereClause = `WHERE user_uid = $1`
   const params: any[] = [uid]
 
-  if (status && status !== 'all') {
+  const starred = req.query.starred === 'true' || req.query.starred === '1'
+  if (status === 'starred' || starred) {
+    whereClause += ` AND is_starred = TRUE`
+  } else if (status && status !== 'all') {
     whereClause += ` AND status = $${params.length + 1}`
     params.push(status)
   }
@@ -329,3 +332,29 @@ export async function resumeCampaign(req: AuthenticatedRequest, res: Response) {
   queueCampaignJobs(id).catch(console.error)
   res.json({ id, status: 'scheduled' })
 }
+
+/** Toggle or set starred status of a campaign */
+export async function toggleStarCampaign(req: AuthenticatedRequest, res: Response) {
+  const { id } = req.params
+  const uid = req.user!.uid
+  const { is_starred } = req.body || {}
+
+  let queryText = ''
+  let params: any[] = []
+
+  if (typeof is_starred === 'boolean') {
+    queryText = `UPDATE campaigns SET is_starred = $1, updated_at = NOW() WHERE id = $2 AND user_uid = $3 RETURNING *`
+    params = [is_starred, id, uid]
+  } else {
+    queryText = `UPDATE campaigns SET is_starred = NOT is_starred, updated_at = NOW() WHERE id = $1 AND user_uid = $2 RETURNING *`
+    params = [id, uid]
+  }
+
+  const rows = await query(queryText, params)
+  if (!rows.length) {
+    return res.status(404).json({ error: 'Campaign not found' })
+  }
+
+  res.json({ id, is_starred: Boolean(rows[0].is_starred), campaign: rows[0] })
+}
+

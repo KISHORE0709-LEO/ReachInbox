@@ -78,34 +78,77 @@ interface QueueMonitorProps {
   onComposeClick: () => void
 }
 
+type QueueCategory = 'pending' | 'delayed' | 'processing' | 'completed' | 'failed'
+
+interface QueueJobItem {
+  id: string
+  recipient_email: string
+  recipient_name?: string | null
+  campaign_id: string
+  campaign_subject: string
+  status: string
+  run_at?: string
+  finished_at?: string
+  attempts: number
+  max_attempts: number
+  error_message?: string
+  delay_seconds?: number
+  hourly_limit?: number
+  details?: string
+}
+
 function StatCard({
   label,
   value,
   sub,
   accent,
   icon: Icon,
+  isSelected,
+  onClick,
 }: {
   label: string
   value: string | number
   sub: string
   accent?: boolean
   icon?: React.ComponentType<{ className?: string }>
+  isSelected?: boolean
+  onClick?: () => void
 }) {
   return (
-    <div className="rounded-xl border border-[#e2ebe5] bg-white p-4 shadow-2xs transition-all hover:border-[#cfe1d5] hover:shadow-xs">
+    <button
+      type="button"
+      onClick={onClick}
+      className={`text-left w-full rounded-xl border p-4 transition-all cursor-pointer relative overflow-hidden focus:outline-none ${
+        isSelected
+          ? 'border-[#164b38] bg-[#f2faf5] ring-2 ring-[#2e7d5b]/30 shadow-sm'
+          : 'border-[#e2ebe5] bg-white hover:border-[#cfe1d5] hover:bg-[#fbfdfb] hover:shadow-xs shadow-2xs'
+      }`}
+    >
       <div className="flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#708a7f]">{label}</span>
+        <span className={`text-[11px] font-semibold uppercase tracking-wider ${isSelected ? 'text-[#164b38]' : 'text-[#708a7f]'}`}>
+          {label}
+        </span>
         {Icon && (
-          <div className="flex size-7 items-center justify-center rounded-lg bg-[#f0f8f2] text-[#164b38]">
+          <div className={`flex size-7 items-center justify-center rounded-lg transition ${isSelected ? 'bg-[#164b38] text-white' : 'bg-[#f0f8f2] text-[#164b38]'}`}>
             <Icon className="size-3.5" />
           </div>
         )}
       </div>
-      <p className={`mt-2 text-2xl font-bold tracking-tight ${accent ? 'text-[#2e7d5b]' : 'text-[#12332a]'}`}>
+      <p className={`mt-2 text-2xl font-bold tracking-tight ${isSelected ? 'text-[#164b38]' : accent ? 'text-[#2e7d5b]' : 'text-[#12332a]'}`}>
         {value}
       </p>
-      <p className="mt-0.5 text-[11px] text-[#708a7f]">{sub}</p>
-    </div>
+      <div className="mt-1 flex items-center justify-between">
+        <p className="text-[11px] text-[#708a7f] truncate">{sub}</p>
+        {isSelected && (
+          <span className="shrink-0 text-[10px] font-semibold text-[#164b38] bg-[#e1f3e7] px-1.5 py-0.5 rounded">
+            Selected
+          </span>
+        )}
+      </div>
+      {isSelected && (
+        <div className="absolute bottom-0 left-0 right-0 h-1 bg-[#2e7d5b]" />
+      )}
+    </button>
   )
 }
 
@@ -136,6 +179,30 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [backendOnline, setBackendOnline] = useState(true)
 
+  // Interactive selected category and live jobs
+  const [selectedCategory, setSelectedCategory] = useState<QueueCategory>('pending')
+  const [categoryJobs, setCategoryJobs] = useState<QueueJobItem[]>([])
+  const [jobsLoading, setJobsLoading] = useState(false)
+  const [jobsError, setJobsError] = useState<string | null>(null)
+
+  const fetchCategoryJobs = useCallback(async (cat: QueueCategory) => {
+    if (!user) return
+    setJobsLoading(true)
+    setJobsError(null)
+    try {
+      const res = await fetchWithAuth(`/api/queue/jobs?category=${cat}`, { method: 'GET' }, user)
+      if (res.ok && res.data?.jobs) {
+        setCategoryJobs(res.data.jobs as QueueJobItem[])
+      } else {
+        setJobsError(res.data?.error || `Failed to fetch ${cat} jobs`)
+      }
+    } catch (err: any) {
+      setJobsError(err.message || 'Error loading live jobs')
+    } finally {
+      setJobsLoading(false)
+    }
+  }, [user])
+
   const fetchStats = useCallback(async () => {
     if (!user) return
     try {
@@ -162,13 +229,22 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
 
   useEffect(() => {
     fetchStats()
-    const interval = setInterval(fetchStats, 6000)
+    fetchCategoryJobs(selectedCategory)
+    const interval = setInterval(() => {
+      fetchStats()
+      fetchCategoryJobs(selectedCategory)
+    }, 6000)
     return () => clearInterval(interval)
-  }, [fetchStats])
+  }, [fetchStats, fetchCategoryJobs, selectedCategory])
+
+  const handleCategorySelect = (cat: QueueCategory) => {
+    setSelectedCategory(cat)
+    fetchCategoryJobs(cat)
+  }
 
   const handleRefresh = async () => {
     setIsRefreshing(true)
-    await fetchStats()
+    await Promise.all([fetchStats(), fetchCategoryJobs(selectedCategory)])
   }
 
   const workerOperational = backendOnline && !error
@@ -240,18 +316,24 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
               value={data.stats.pending}
               sub="Awaiting dispatch window"
               icon={Clock3}
+              isSelected={selectedCategory === 'pending'}
+              onClick={() => handleCategorySelect('pending')}
             />
             <StatCard
               label="Delayed"
               value={data.stats.bullmq?.delayed ?? 0}
               sub="Rate-limit / Scheduled"
               icon={Layers}
+              isSelected={selectedCategory === 'delayed'}
+              onClick={() => handleCategorySelect('delayed')}
             />
             <StatCard
               label="In-Flight"
               value={data.stats.processing}
               sub="Active worker slots"
               icon={Cpu}
+              isSelected={selectedCategory === 'processing'}
+              onClick={() => handleCategorySelect('processing')}
             />
             <StatCard
               label="Delivered"
@@ -259,12 +341,16 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
               sub="Successfully sent"
               accent
               icon={CheckCircle2}
+              isSelected={selectedCategory === 'completed'}
+              onClick={() => handleCategorySelect('completed')}
             />
             <StatCard
               label="Failed / Retrying"
               value={data.stats.failed}
               sub="Exponential backoff queue"
               icon={AlertCircle}
+              isSelected={selectedCategory === 'failed'}
+              onClick={() => handleCategorySelect('failed')}
             />
           </>
         ) : (
@@ -277,6 +363,156 @@ export function QueueMonitor({ onComposeClick }: QueueMonitorProps) {
           ))
         )}
       </div>
+
+      {/* ─── Interactive Live Job Inspector (Displays Real Jobs for Clicked Card) ── */}
+      <section className="rounded-xl border border-[#cfe1d5] bg-white p-5 shadow-2xs">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-[#edf3ee] pb-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className={`flex size-9 items-center justify-center rounded-xl ${
+              selectedCategory === 'completed'
+                ? 'bg-[#e8f6eb] text-[#285841]'
+                : selectedCategory === 'failed'
+                ? 'bg-red-50 text-red-600'
+                : selectedCategory === 'delayed'
+                ? 'bg-purple-50 text-purple-700'
+                : selectedCategory === 'processing'
+                ? 'bg-blue-50 text-blue-700'
+                : 'bg-[#f0f8f2] text-[#164b38]'
+            }`}>
+              {selectedCategory === 'completed' && <CheckCircle2 className="size-4.5" />}
+              {selectedCategory === 'failed' && <AlertCircle className="size-4.5" />}
+              {selectedCategory === 'delayed' && <Layers className="size-4.5" />}
+              {selectedCategory === 'processing' && <Cpu className="size-4.5" />}
+              {selectedCategory === 'pending' && <Clock3 className="size-4.5" />}
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-[#12332a]">
+                  {selectedCategory === 'pending' && 'Pending Email Jobs'}
+                  {selectedCategory === 'delayed' && 'BullMQ Delayed Email Jobs'}
+                  {selectedCategory === 'processing' && 'In-Flight Email Jobs (Active Workers)'}
+                  {selectedCategory === 'completed' && 'Delivered Email Deliveries'}
+                  {selectedCategory === 'failed' && 'Failed & Retrying Email Jobs'}
+                </h2>
+                <span className="rounded-full bg-[#f0f8f2] border border-[#cfe1d5] px-2 py-0.5 text-[11px] font-semibold text-[#164b38]">
+                  {categoryJobs.length} {categoryJobs.length === 1 ? 'job' : 'jobs'}
+                </span>
+              </div>
+              <p className="text-xs text-[#708a7f]">
+                {selectedCategory === 'pending' && 'Recipients queued in pipeline awaiting scheduled dispatch instant.'}
+                {selectedCategory === 'delayed' && 'Live BullMQ delayed set: pacing enforced by 5s minimum spacing or hourly sender limits.'}
+                {selectedCategory === 'processing' && 'Active jobs claimed by BullMQ worker threads currently transmitting via SMTP.'}
+                {selectedCategory === 'completed' && 'Delivered emails with confirmed SMTP messageId and recipient state.'}
+                {selectedCategory === 'failed' && 'Jobs that failed delivery or rate limits, scheduled for automatic exponential backoff.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fetchCategoryJobs(selectedCategory)}
+              disabled={jobsLoading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9df] bg-white px-3 py-1.5 text-xs font-semibold text-[#476356] hover:bg-[#f4f8f5] transition disabled:opacity-50"
+            >
+              <RefreshCw className={`size-3 ${jobsLoading ? 'animate-spin text-[#164b38]' : ''}`} />
+              <span>Refresh {selectedCategory}</span>
+            </button>
+          </div>
+        </div>
+
+        {jobsError && (
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-700 flex items-center gap-2">
+            <AlertCircle className="size-4 text-red-500 shrink-0" />
+            <span>{jobsError}</span>
+          </div>
+        )}
+
+        {jobsLoading ? (
+          <div className="space-y-2.5">
+            {[...Array(3)].map((_, i) => (
+              <div key={i} className="h-14 rounded-lg border border-[#edf3ee] bg-[#fbfdfb] animate-pulse" />
+            ))}
+          </div>
+        ) : categoryJobs.length > 0 ? (
+          <div className="overflow-x-auto rounded-xl border border-[#edf3ee]">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#f8fdfa] border-b border-[#edf3ee] text-[11px] font-semibold text-[#708a7f] uppercase tracking-wider">
+                <tr>
+                  <th className="py-2.5 px-3.5">Recipient</th>
+                  <th className="py-2.5 px-3.5">Campaign / Subject</th>
+                  <th className="py-2.5 px-3.5">Status</th>
+                  <th className="py-2.5 px-3.5">Scheduled / Triggered</th>
+                  <th className="py-2.5 px-3.5">Attempts</th>
+                  <th className="py-2.5 px-3.5">Pacing & Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#edf3ee]">
+                {categoryJobs.map((job) => (
+                  <tr key={job.id} className="hover:bg-[#fbfdfb] transition">
+                    <td className="py-2.5 px-3.5">
+                      <div className="font-semibold text-[#12332a] flex items-center gap-1.5">
+                        <Mail className="size-3 text-[#2e7d5b] shrink-0" />
+                        <span className="truncate max-w-[180px] sm:max-w-[240px]">{job.recipient_email}</span>
+                      </div>
+                      {job.recipient_name && (
+                        <p className="text-[10px] text-[#708a7f] pl-4.5">{job.recipient_name}</p>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3.5 text-[#12332a]">
+                      <span className="font-medium truncate max-w-[200px] block">{job.campaign_subject || 'Untitled'}</span>
+                      <span className="text-[10px] font-mono text-[#829c91]">Job: {job.id.slice(0, 16)}...</span>
+                    </td>
+                    <td className="py-2.5 px-3.5">
+                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                        job.status === 'completed'
+                          ? 'bg-[#e8f6eb] text-[#285841] border border-[#cfe1d5]'
+                          : job.status === 'failed'
+                          ? 'bg-red-50 text-red-700 border border-red-200'
+                          : job.status === 'delayed'
+                          ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                          : job.status === 'processing'
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                          : 'bg-[#fff8eb] text-[#9a6a1a] border border-[#f5e2b8]'
+                      }`}>
+                        {job.status === 'processing' && <span className="size-1.5 rounded-full bg-blue-600 animate-pulse" />}
+                        {job.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3.5 text-[#5c7a6e]">
+                      <div className="flex items-center gap-1">
+                        <Clock3 className="size-3 text-[#708a7f]" />
+                        <span>{job.run_at ? new Date(job.run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Pending'}</span>
+                      </div>
+                      <p className="text-[10px] text-[#829c91]">
+                        {job.run_at ? new Date(job.run_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : ''}
+                      </p>
+                    </td>
+                    <td className="py-2.5 px-3.5 text-[#5c7a6e]">
+                      <span className="font-medium text-[#12332a]">{job.attempts ?? 1}</span> / {job.max_attempts ?? 3}
+                    </td>
+                    <td className="py-2.5 px-3.5 text-[11px] text-[#5c7a6e]">
+                      <div className="truncate max-w-[260px]">
+                        {job.details || (job.error_message ? <span className="text-red-600 font-medium">{job.error_message}</span> : `${job.delay_seconds || 30}s delay · ${job.hourly_limit || 40}/hr limit`)}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-[#cfe1d5] p-6 text-center">
+            <CheckCircle2 className="mx-auto size-7 text-[#2e7d5b] mb-2" />
+            <p className="text-xs font-semibold text-[#12332a]">
+              No {selectedCategory} jobs currently in queue
+            </p>
+            <p className="text-[11px] text-[#708a7f] mt-0.5">
+              Click another card above to inspect real-time jobs in that state.
+            </p>
+          </div>
+        )}
+      </section>
 
       {/* ─── Error Notification ────────────────────────────────────────── */}
       {error && !loading && (

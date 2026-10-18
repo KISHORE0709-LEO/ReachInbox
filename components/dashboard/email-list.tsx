@@ -13,6 +13,7 @@ import {
   X,
   WifiOff,
   Mail,
+  Star,
 } from 'lucide-react'
 import { EmailItem, SectionType } from './types'
 
@@ -20,6 +21,7 @@ interface EmailListProps {
   section: SectionType
   emails: EmailItem[]
   onSelectEmail: (email: EmailItem) => void
+  onToggleStar?: (id: string, isStarred: boolean) => void
   onComposeClick: () => void
   onRefresh: () => void
   isRefreshing?: boolean
@@ -34,6 +36,7 @@ export function EmailList({
   section,
   emails,
   onSelectEmail,
+  onToggleStar,
   onComposeClick,
   onRefresh,
   isRefreshing = false,
@@ -43,7 +46,7 @@ export function EmailList({
   onQueryChange,
   searchSource,
 }: EmailListProps) {
-  const [filterTime, setFilterTime] = useState<'all' | 'today' | 'upcoming'>('all')
+  const [filterTime, setFilterTime] = useState<'all' | 'today' | 'starred' | 'upcoming'>('all')
 
   const isSearchPage = section === 'Search'
 
@@ -55,6 +58,10 @@ export function EmailList({
     Sent: {
       title: 'Sent Campaigns',
       description: 'Successfully delivered outreach campaigns and verified dispatches.',
+    },
+    Starred: {
+      title: 'Starred Campaigns',
+      description: 'Important outreach campaigns and starred messages across your workspace.',
     },
     Failed: {
       title: 'Failed Deliveries',
@@ -74,10 +81,13 @@ export function EmailList({
     },
   }[section]
 
-  // Filter based on time if applicable
+  // Filter based on time or starred if applicable
   const displayedEmails = emails.filter((email) => {
     if (filterTime === 'today') {
       return email.time.toLowerCase().includes('today')
+    }
+    if (filterTime === 'starred') {
+      return Boolean(email.isStarred)
     }
     if (filterTime === 'upcoming') {
       return !email.time.toLowerCase().includes('today')
@@ -264,6 +274,18 @@ export function EmailList({
             >
               Today
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterTime('starred')}
+              className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                filterTime === 'starred'
+                  ? 'bg-[#fff8eb] text-[#9a6a1a] font-semibold border border-[#f5e2b8]'
+                  : 'text-[#708a7f] hover:text-amber-600'
+              }`}
+            >
+              <Star className={`size-3 ${filterTime === 'starred' ? 'fill-amber-400 text-amber-400' : 'text-[#829c91]'}`} />
+              <span>Starred</span>
+            </button>
           </div>
         )}
       </div>
@@ -288,7 +310,10 @@ export function EmailList({
       {!isLoading && displayedEmails.length > 0 ? (
         <div className="w-full overflow-hidden rounded-xl border border-[#e2ebe5] bg-white shadow-2xs">
           {/* Desktop Table Header */}
-          <div className="hidden border-b border-[#edf3ee] bg-[#f8faf8] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#708a7f] md:grid md:grid-cols-[1.2fr_2fr_1.1fr_0.9fr_40px] md:items-center md:gap-4">
+          <div className="hidden border-b border-[#edf3ee] bg-[#f8faf8] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#708a7f] md:grid md:grid-cols-[32px_1.2fr_2fr_1.1fr_0.9fr_36px] md:items-center md:gap-4">
+            <div className="text-center">
+              <span className="sr-only">Starred</span>
+            </div>
             <div>Recipient</div>
             <div>Subject & Preview</div>
             <div>Schedule / Timing</div>
@@ -307,10 +332,51 @@ export function EmailList({
                 <div
                   key={`${email.id || email.recipient}-${email.subject}-${email.time}`}
                   onClick={() => onSelectEmail(email)}
-                  className="group flex flex-col gap-2 p-3.5 transition hover:bg-[#f6faf7] cursor-pointer md:grid md:grid-cols-[1.2fr_2fr_1.1fr_0.9fr_40px] md:items-center md:gap-4 md:px-4 md:py-3"
+                  className="group flex flex-col gap-2 p-3.5 transition hover:bg-[#f6faf7] cursor-pointer md:grid md:grid-cols-[32px_1.2fr_2fr_1.1fr_0.9fr_36px] md:items-center md:gap-4 md:px-4 md:py-3"
                 >
+                  {/* Star Icon (Desktop) */}
+                  <div className="hidden md:flex items-center justify-center">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onToggleStar?.(email.id, !email.isStarred)
+                      }}
+                      aria-label={email.isStarred ? 'Unstar campaign' : 'Star campaign'}
+                      title={email.isStarred ? 'Unstar campaign' : 'Star campaign'}
+                      className="p-1 rounded-md text-[#b4c7bd] hover:text-amber-500 transition hover:bg-amber-50/50"
+                    >
+                      <Star
+                        className={`size-4 transition-colors ${
+                          email.isStarred
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-[#b4c7bd] hover:text-amber-400'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
                   {/* Recipient */}
                   <div className="flex items-center gap-2.5 overflow-hidden">
+                    {/* Star Icon (Mobile) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onToggleStar?.(email.id, !email.isStarred)
+                      }}
+                      aria-label={email.isStarred ? 'Unstar campaign' : 'Star campaign'}
+                      title={email.isStarred ? 'Unstar campaign' : 'Star campaign'}
+                      className="p-1 rounded-md text-[#b4c7bd] hover:text-amber-500 transition md:hidden"
+                    >
+                      <Star
+                        className={`size-4 transition-colors ${
+                          email.isStarred
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-[#b4c7bd] hover:text-amber-400'
+                        }`}
+                      />
+                    </button>
                     <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#e8f6eb] text-xs font-semibold text-[#164b38]">
                       {recipientInitial}
                     </span>
@@ -337,7 +403,7 @@ export function EmailList({
                     </div>
                     {(email.recipientsCount ?? 0) > 0 && (
                       <span className="text-[10px] text-[#829c91] pl-5">
-                        {email.sentCount ?? 0}/{email.recipientsCount} sent
+                        {Math.min(email.recipientsCount ?? 0, email.sentCount ?? 0)}/{email.recipientsCount} sent
                         {(email.failedCount ?? 0) > 0 && ` · ${email.failedCount} failed`}
                       </span>
                     )}

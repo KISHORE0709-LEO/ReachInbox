@@ -9,6 +9,8 @@
     "backend": "tsx backend/index.ts",
     "audit": "tsx scripts/audit-e2e.ts",
     "test:fixes": "tsx scripts/verify-fixes.ts",
+    "test:bulk": "tsx scripts/test-bulk-20-recipients.ts",
+    "test:star-compose": "tsx scripts/verify-star-and-smart-compose.ts",
     "build": "next build",
     "start": "next start"
   },

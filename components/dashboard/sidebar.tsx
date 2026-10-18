@@ -14,6 +14,7 @@ import {
   X,
   LogOut,
   Sparkles,
+  Star,
 } from 'lucide-react'
 import { User } from 'firebase/auth'
 import { SectionType } from './types'
@@ -27,6 +28,7 @@ interface SidebarProps {
     scheduled: number
     sent: number
     failed: number
+    starred: number
   }
   user: User | null
   mobileOpen: boolean
@@ -63,6 +65,7 @@ export function Sidebar({
       items: [
         { label: 'Scheduled', icon: Clock3, count: counts.scheduled },
         { label: 'Sent', icon: Send, count: counts.sent },
+        { label: 'Starred', icon: Star, count: counts.starred },
         { label: 'Failed', icon: XCircle, count: counts.failed },
       ],
     },

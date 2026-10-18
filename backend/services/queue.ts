@@ -101,14 +101,26 @@ export function startEmailWorker(): Worker<EmailJobData> {
       // 2. Check per-sender minimum delay
       const delayCheck = await checkAndEnforceDelay(data.senderEmail, data.delaySeconds)
       if (!delayCheck.allowed) {
-        // Delay not satisfied yet; reschedule for remaining time
-        console.log(
-          `[BullMQ] Delay enforcement: waiting ${delayCheck.waitMs}ms for sender ${data.senderEmail}`
-        )
-        await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), lockToken)
-        const err = new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
-        err.name = 'DelayedError'
-        throw err
+        if (delayCheck.waitMs > 0 && delayCheck.waitMs <= 15000) {
+          // For minimum-delay gaps (e.g. 5s between emails), wait in-place while keeping
+          // the BullMQ job lock active. This prevents lock deletion, eliminates
+          // "Missing lock for job ... moveToDelayed" errors, and guarantees exact delay spacing.
+          console.log(
+            `[BullMQ] Enforcing minimum delay: waiting ${delayCheck.waitMs}ms in-place for ${data.senderEmail}...`
+          )
+          await new Promise((r) => setTimeout(r, delayCheck.waitMs))
+          // Refresh the timestamp in Redis to reserve slot for next job
+          await checkAndEnforceDelay(data.senderEmail, data.delaySeconds)
+        } else {
+          // For large delays (>15s), safely reschedule to delayed queue
+          console.log(
+            `[BullMQ] Delay enforcement: moving job to delayed (${delayCheck.waitMs}ms) for ${data.senderEmail}`
+          )
+          await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), lockToken)
+          const err = new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
+          err.name = 'DelayedError'
+          throw err
+        }
       }
 
       // 3. Check per-sender hourly rate limit
@@ -159,6 +171,13 @@ export function startEmailWorker(): Worker<EmailJobData> {
         ? `"${data.senderName}" <${data.senderEmail}>`
         : data.senderEmail
 
+      // Mark email_job as processing in PostgreSQL
+      await query(
+        `UPDATE email_jobs SET status = 'processing', started_at = NOW()
+         WHERE recipient_id = $1 AND status != 'completed'`,
+        [data.recipientId]
+      ).catch(() => {})
+
       const result = await sendEmail({
         from: fromHeader,
         to: data.recipientEmail,
@@ -171,13 +190,16 @@ export function startEmailWorker(): Worker<EmailJobData> {
         await query(
           `UPDATE recipients
            SET status = 'sent', sent_at = NOW(), error_message = NULL
-           WHERE id = $1`,
+           WHERE id = $1 AND status != 'sent'`,
           [data.recipientId]
         )
 
+        // Mathematically synchronized counts from recipients table
         await query(
           `UPDATE campaigns
-           SET sent_count = sent_count + 1, updated_at = NOW()
+           SET sent_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'sent'),
+               failed_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'failed'),
+               updated_at = NOW()
            WHERE id = $1`,
           [data.campaignId]
         )
@@ -220,7 +242,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
         // Mark email_job as completed in PostgreSQL
         await query(
           `UPDATE email_jobs SET status = 'completed', finished_at = NOW()
-           WHERE recipient_id = $1 AND status != 'completed'`,
+           WHERE recipient_id = $1`,
           [data.recipientId]
         ).catch(() => {}) // non-critical
 
@@ -236,7 +258,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
 
         await query(
           `UPDATE campaigns
-           SET failed_count = failed_count + 1, updated_at = NOW()
+           SET sent_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'sent'),
+               failed_count = (SELECT COUNT(*) FROM recipients WHERE campaign_id = $1 AND status = 'failed'),
+               updated_at = NOW()
            WHERE id = $1`,
           [data.campaignId]
         )

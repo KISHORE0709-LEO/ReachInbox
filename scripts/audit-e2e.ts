@@ -315,12 +315,12 @@ async function runAudit() {
       `SELECT id, status, run_at FROM email_jobs WHERE campaign_id = $1`,
       [campId]
     )
-    const persistencePass = futureJobs.length === 2 && futureJobs.every((j: any) => j.status === 'pending')
+    const persistencePass = futureJobs.length === 2 && futureJobs.every((j: any) => j.status === 'queued' || j.status === 'pending')
     logResult(
       'Reliability',
       'Persistence Across Restarts',
       persistencePass,
-      `2 delayed jobs securely recorded in PostgreSQL with unique idempotency keys`
+      `2 delayed jobs securely recorded in PostgreSQL with unique idempotency keys (status: ${futureJobs.map(j => j.status).join(', ')})`
     )
   } catch (err: any) {
     logResult('API', 'Express Endpoints Verification', false, err.message)

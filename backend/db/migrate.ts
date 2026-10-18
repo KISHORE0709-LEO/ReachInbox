@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   total_recipients  INTEGER NOT NULL DEFAULT 0,
   sent_count        INTEGER NOT NULL DEFAULT 0,
   failed_count      INTEGER NOT NULL DEFAULT 0,
+  is_starred        BOOLEAN NOT NULL DEFAULT FALSE,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -123,6 +124,21 @@ export async function runMigrations() {
   try {
     console.log('[DB] Running migrations...')
     await client.query(MIGRATION_SQL)
+
+    // Ensure email_jobs allows 'queued' status and unique index on recipient_id
+    await client.query(`
+      ALTER TABLE email_jobs DROP CONSTRAINT IF EXISTS email_jobs_status_check;
+      ALTER TABLE email_jobs ADD CONSTRAINT email_jobs_status_check
+        CHECK (status IN ('pending', 'queued', 'processing', 'completed', 'failed'));
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_email_jobs_recipient_unique ON email_jobs (recipient_id);
+    `)
+
+    // Add is_starred column to campaigns if it doesn't exist (idempotent)
+    await client.query(`
+      ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS is_starred BOOLEAN NOT NULL DEFAULT FALSE;
+      CREATE INDEX IF NOT EXISTS idx_campaigns_starred ON campaigns (user_uid, is_starred) WHERE is_starred = TRUE;
+    `)
+
     console.log('[DB] Migrations complete ✓')
   } catch (err: any) {
     console.error('[DB] Migration error:', err.message)

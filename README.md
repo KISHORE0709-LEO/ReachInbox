@@ -377,12 +377,14 @@ All application endpoints (except `/api/health`, `/admin/queues`, and `/api/slac
 | `GET` | `/api/sender-profiles` | List user's verified sender profiles |
 | `POST` | `/api/sender-profiles` | Create a new custom sender profile |
 | `DELETE` | `/api/sender-profiles/:id` | Delete a sender profile |
-| `GET` | `/api/campaigns` | List campaigns with live recipient counts & filters |
+| `GET` | `/api/campaigns` | List campaigns with live recipient counts & filters (`?status=starred`) |
 | `GET` | `/api/campaigns/:id` | Retrieve campaign details and recipient list |
 | `POST` | `/api/campaigns` | Create campaign with JSON recipients |
 | `POST` | `/api/campaigns/upload` | Create campaign with CSV/TXT multipart upload |
 | `PATCH` | `/api/campaigns/:id/pause` | Pause campaign execution |
 | `PATCH` | `/api/campaigns/:id/resume` | Resume paused campaign |
+| `PATCH` | `/api/campaigns/:id/star` | Toggle or persist starred status in PostgreSQL database |
+| `POST` | `/api/writing-assistant` | Real-time grammar, spelling, clarity, and Smart Compose suggestions |
 | `GET` | `/api/queue/stats` | Real-time BullMQ & DB queue telemetry |
 | `GET` | `/api/search?q=query` | Unified search across campaigns and recipients |
 | `GET` | `/api/slack/status` | Current Slack workspace connection state |
@@ -391,6 +393,26 @@ All application endpoints (except `/api/health`, `/admin/queues`, and `/api/slac
 | `POST` | `/api/slack/test` | Dispatch a test message to Slack |
 
 ---
+
+## 🌟 Advanced Features
+
+### 1. Star Emails (Gmail-style Interaction)
+- **Clickable Star**: Each email in Scheduled, Sent, and Failed campaign lists features an interactive Star icon matching Gmail.
+- **Database Persistence**: Star status is persisted in the PostgreSQL `campaigns.is_starred` column with dedicated indexing, surviving page refreshes, logouts, and backend restarts.
+- **Filtering & Views**:
+  - Dedicated **"Starred"** section in the sidebar with live unread/starred campaign count.
+  - Interactive **"Starred ⭐"** filter tab on Scheduled and Sent lists to quickly view starred campaigns within any category.
+- **Delivery Integrity**: Starring or unstarring an email updates only the `is_starred` flag without touching or changing delivery statuses (`scheduled`, `completed`, `failed`).
+
+### 2. Smart Compose Assistant
+- **Gmail-style Inline Ghost Text**: Suggests sentence continuations, alternative phrases, and corrections directly in the Compose Campaign message body editor.
+- **Real Writing Engine**: Integrated with LanguageTool's real grammar, spelling, and style engine (`https://api.languagetool.org/v2/check`) alongside optional Google Gemini AI (`GEMINI_API_KEY`).
+- **Interactive Tab & Dismiss Mechanics**:
+  - Press **Tab** to accept the active inline suggestion immediately.
+  - Continue typing normally or press **Escape** to dismiss suggestions without altering original text.
+  - When no suggestion is active, **Tab** retains its standard browser focus behavior (navigating to the next form field).
+- **Security & Reliability**: Server-side proxying ensures all AI and grammar service requests never expose API keys to the browser, with graceful degradation if offline.
+
 
 ## Production Deployment Guide
 

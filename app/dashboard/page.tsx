@@ -24,6 +24,13 @@ function mapBackendStatus(s: string, actualSent?: number, totalRecipients?: numb
 }
 
 function backendCampaignToEmailItem(c: any): EmailItem {
+  const total = Number(c.total_recipients) || 0
+  const rawSent = c.actual_sent !== undefined && c.actual_sent !== null
+    ? Number(c.actual_sent)
+    : (Number(c.sent_count) || 0)
+  const rawFailed = c.actual_failed !== undefined && c.actual_failed !== null
+    ? Number(c.actual_failed)
+    : (Number(c.failed_count) || 0)
   return {
     id: c.id,
     recipient: c.sender_email || 'campaign@reachinbox.ai',
@@ -36,11 +43,11 @@ function backendCampaignToEmailItem(c: any): EmailItem {
         hour: '2-digit', minute: '2-digit',
       })
       : 'Pending',
-    status: mapBackendStatus(c.status, c.actual_sent, c.total_recipients),
-    // Show actual sent count from recipients table sub-query
-    recipientsCount: c.total_recipients || 0,
-    sentCount: c.actual_sent || c.sent_count || 0,
-    failedCount: c.actual_failed || c.failed_count || 0,
+    status: mapBackendStatus(c.status, rawSent, total),
+    isStarred: Boolean(c.is_starred),
+    recipientsCount: total,
+    sentCount: Math.min(total, Math.max(0, rawSent)),
+    failedCount: Math.min(total, Math.max(0, rawFailed)),
     delay: c.delay_seconds,
     limit: c.hourly_limit,
     createdAt: c.created_at,
@@ -199,6 +206,26 @@ function DashboardContent() {
     }
   }
 
+  // ─── Toggle Star Status ────────────────────────────────────────────────
+  const handleToggleStar = useCallback(async (id: string, newStarred: boolean) => {
+    // Optimistic UI update
+    setEmails(prev => prev.map(e => e.id === id ? { ...e, isStarred: newStarred } : e))
+    try {
+      const res = await fetchWithAuth(`/api/campaigns/${id}/star`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_starred: newStarred }),
+      }, user)
+      if (!res.ok) {
+        // Revert on API error
+        setEmails(prev => prev.map(e => e.id === id ? { ...e, isStarred: !newStarred } : e))
+      }
+    } catch (err) {
+      console.error('[Star] Failed to toggle star:', err)
+      // Revert on network error
+      setEmails(prev => prev.map(e => e.id === id ? { ...e, isStarred: !newStarred } : e))
+    }
+  }, [user])
+
   // ─── Real Elasticsearch Search for 'Search' section ───────────────────
   useEffect(() => {
     if (section !== 'Search') {
@@ -281,6 +308,9 @@ function DashboardContent() {
           .includes(query.toLowerCase())
 
       if (!matchesQuery) return false
+      if (section === 'Starred') {
+        return Boolean(email.isStarred)
+      }
       if (section === 'Scheduled' || section === 'Sent' || section === 'Failed') {
         return email.status === section
       }
@@ -293,6 +323,7 @@ function DashboardContent() {
     scheduled: emails.filter(e => e.status === 'Scheduled').length,
     sent: emails.filter(e => e.status === 'Sent').length,
     failed: emails.filter(e => e.status === 'Failed').length,
+    starred: emails.filter(e => Boolean(e.isStarred)).length,
   }), [emails])
 
   return (
@@ -347,6 +378,7 @@ function DashboardContent() {
                 section={section}
                 emails={filteredEmails}
                 onSelectEmail={setSelectedEmail}
+                onToggleStar={handleToggleStar}
                 onComposeClick={() => setComposeOpen(true)}
                 onRefresh={() => loadCampaigns(true)}
                 isRefreshing={isRefreshing}
