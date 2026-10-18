@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer'
+import nodemailer, { Transporter } from 'nodemailer'
 import dotenv from 'dotenv'
 
 dotenv.config({ path: '.env.local' })
@@ -19,9 +19,9 @@ export interface SendResult {
   error?: string
 }
 
-let _transporter: nodemailer.Transporter | null = null
+let _transporter: Transporter | null = null
 
-async function getTransporter(): Promise<nodemailer.Transporter> {
+async function getTransporter(): Promise<Transporter> {
   if (_transporter) return _transporter
 
   const smtpHost = process.env.SMTP_HOST

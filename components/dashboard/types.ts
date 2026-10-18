@@ -7,6 +7,8 @@ export interface EmailItem {
   time: string
   status: 'Scheduled' | 'Sent' | 'Failed'
   recipientsCount?: number
+  sentCount?: number
+  failedCount?: number
   delay?: number
   limit?: number
   createdAt?: string

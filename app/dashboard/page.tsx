@@ -15,9 +15,11 @@ import { EmailDetailModal } from '@/components/dashboard/email-detail-modal'
 import { EmailItem, SectionType, BackendStatus } from '@/components/dashboard/types'
 
 // ─── Status mapping from backend → frontend ───────────────────────────────
-function mapBackendStatus(s: string): 'Scheduled' | 'Sent' | 'Failed' {
-  if (s === 'completed' || s === 'sent') return 'Sent'
+function mapBackendStatus(s: string, actualSent?: number, totalRecipients?: number): 'Scheduled' | 'Sent' | 'Failed' {
+  if (s === 'completed') return 'Sent'
   if (s === 'failed') return 'Failed'
+  // A campaign is shown in "Sent" once all recipients are delivered
+  // while still active, it stays "Scheduled"
   return 'Scheduled'
 }
 
@@ -34,8 +36,11 @@ function backendCampaignToEmailItem(c: any): EmailItem {
         hour: '2-digit', minute: '2-digit',
       })
       : 'Pending',
-    status: mapBackendStatus(c.status),
+    status: mapBackendStatus(c.status, c.actual_sent, c.total_recipients),
+    // Show actual sent count from recipients table sub-query
     recipientsCount: c.total_recipients || 0,
+    sentCount: c.actual_sent || c.sent_count || 0,
+    failedCount: c.actual_failed || c.failed_count || 0,
     delay: c.delay_seconds,
     limit: c.hourly_limit,
     createdAt: c.created_at,
@@ -122,7 +127,7 @@ function DashboardContent() {
   const handleScheduleCampaign = useCallback(async (data: {
     subject: string
     body: string
-    recipients: string[]
+    recipients: (string | { email: string; first_name?: string; company?: string })[]
     scheduledAt: string
     delay: number
     limit: number
@@ -194,8 +199,80 @@ function DashboardContent() {
     }
   }
 
+  // ─── Real Elasticsearch Search for 'Search' section ───────────────────
+  useEffect(() => {
+    if (section !== 'Search') {
+      setSearchResults(null)
+      return
+    }
+
+    const trimmed = query.trim()
+    if (!trimmed) {
+      setSearchResults(null)
+      return
+    }
+
+    let active = true
+    setIsSearching(true)
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetchWithAuth(`/api/search?q=${encodeURIComponent(trimmed)}`, { method: 'GET' }, user)
+        if (!active) return
+
+        if (res.ok && res.data) {
+          const rawItems = Array.isArray(res.data.results) ? res.data.results : []
+          const mapped: EmailItem[] = rawItems.map((r: any) => ({
+            id: r.id || r.campaign_id || r.recipient_id,
+            recipient: r.email || r.recipient || 'Outreach Campaign',
+            subject: r.subject || 'No subject',
+            preview: r.preview || (r.body ? r.body.slice(0, 120) : ''),
+            body: r.body,
+            time: r.time
+              ? new Date(r.time).toLocaleString([], {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : 'Indexed',
+            status: mapBackendStatus(r.status),
+          }))
+          setSearchResults({
+            source: res.data.source || 'elasticsearch',
+            items: mapped,
+          })
+        } else {
+          setSearchResults({
+            source: 'error',
+            items: [],
+          })
+        }
+      } catch {
+        if (active) {
+          setSearchResults({
+            source: 'error',
+            items: [],
+          })
+        }
+      } finally {
+        if (active) setIsSearching(false)
+      }
+    }, 300)
+
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [section, query, user])
+
   // ─── Filtered emails ───────────────────────────────────────────────────
   const filteredEmails = useMemo(() => {
+    if (section === 'Search') {
+      if (searchResults) return searchResults.items
+      return emails
+    }
+
     return emails.filter(email => {
       const matchesQuery =
         !query.trim() ||
@@ -204,13 +281,12 @@ function DashboardContent() {
           .includes(query.toLowerCase())
 
       if (!matchesQuery) return false
-      if (section === 'Search') return true
       if (section === 'Scheduled' || section === 'Sent' || section === 'Failed') {
         return email.status === section
       }
       return true
     })
-  }, [emails, query, section])
+  }, [emails, query, section, searchResults])
 
   // ─── Sidebar counts ────────────────────────────────────────────────────
   const counts = useMemo(() => ({
@@ -274,10 +350,11 @@ function DashboardContent() {
                 onComposeClick={() => setComposeOpen(true)}
                 onRefresh={() => loadCampaigns(true)}
                 isRefreshing={isRefreshing}
-                isLoading={isLoading}
+                isLoading={isLoading || isSearching}
                 backendOnline={backendOnline}
                 query={query}
                 onQueryChange={setQuery}
+                searchSource={section === 'Search' ? searchResults?.source : undefined}
               />
             )}
           </div>

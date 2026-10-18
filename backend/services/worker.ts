@@ -13,6 +13,10 @@ import { indexCampaign } from './search'
 const POLL_INTERVAL_MS = 5000  // How often to poll for new jobs
 const MAX_CONCURRENCY = 3       // Max jobs processed simultaneously
 
+// NOTE: Email sending is handled exclusively by the BullMQ worker (services/queue.ts).
+// This PostgreSQL worker only queues jobs and monitors for stalled jobs that need
+// to be re-enqueued into BullMQ (e.g. after a restart where BullMQ lost them).
+
 interface Job {
   id: string
   campaign_id: string
@@ -226,35 +230,92 @@ export async function startWorker() {
   if (_workerRunning) return
   _workerRunning = true
 
-  // Start BullMQ Worker
+  // Start BullMQ Worker — this is the ONLY sender of emails
   try {
     startEmailWorker()
   } catch (err: any) {
     console.warn('[BullMQ] Worker start warning:', err.message)
   }
 
-  console.log(`[Worker] Started — polling every ${POLL_INTERVAL_MS / 1000}s`)
+  console.log(`[Worker] Started — polling every ${POLL_INTERVAL_MS / 1000}s for stalled jobs`)
 
   const tick = async () => {
     if (!_workerRunning) return
     try {
-      const jobs = await claimJobs(MAX_CONCURRENCY)
-      if (jobs.length > 0) {
-        console.log(`[Worker] Processing ${jobs.length} job(s)`)
-        await Promise.allSettled(jobs.map(processJob))
-      }
+      // Only re-enqueue jobs that are stuck in 'pending' state but not in BullMQ
+      // (happens after restart if Redis was flushed)
+      await reEnqueueStalledJobs()
     } catch (err: any) {
       console.error('[Worker] Poll error:', err.message)
     }
     setTimeout(tick, POLL_INTERVAL_MS)
   }
 
-  setTimeout(tick, 1000) // slight startup delay
+  setTimeout(tick, 2000) // slight startup delay
 }
 
 export function stopWorker() {
   _workerRunning = false
   console.log('[Worker] Stopped')
+}
+
+/**
+ * Re-enqueue pending DB jobs that aren't in BullMQ (after Redis flush / restart).
+ * BullMQ is the source of truth for delivery; PostgreSQL is the persistence layer.
+ */
+async function reEnqueueStalledJobs() {
+  // Find jobs that have been 'pending' for > 30s (missed by BullMQ)
+  const { rows: stalledJobs } = await pool.query(
+    `SELECT j.*, r.email, r.first_name, r.company,
+            c.subject, c.body, c.sender_name, c.sender_email,
+            c.delay_seconds, c.hourly_limit, c.user_uid as campaign_user_uid
+     FROM email_jobs j
+     JOIN recipients r ON r.id = j.recipient_id
+     JOIN campaigns c ON c.id = j.campaign_id
+     WHERE j.status = 'pending'
+       AND j.run_at <= NOW()
+       AND j.created_at < NOW() - INTERVAL '30 seconds'
+     LIMIT 20`
+  )
+
+  if (stalledJobs.length === 0) return
+
+  const { emailQueue } = await import('./queue')
+  let requeued = 0
+
+  for (const job of stalledJobs) {
+    try {
+      // Only add if not already in BullMQ (idempotent jobId)
+      await emailQueue.add(
+        `send_${job.recipient_id}`,
+        {
+          campaignId: job.campaign_id,
+          recipientId: job.recipient_id,
+          userUid: job.user_uid,
+          recipientEmail: job.email,
+          firstName: job.first_name,
+          company: job.company,
+          subject: job.subject,
+          body: job.body,
+          senderName: job.sender_name || 'ReachInbox',
+          senderEmail: job.sender_email,
+          delaySeconds: job.delay_seconds ?? 30,
+          hourlyLimit: job.hourly_limit ?? 40,
+        },
+        {
+          jobId: `email_${job.recipient_id}`, // idempotent — won't duplicate
+          delay: Math.max(0, new Date(job.run_at).getTime() - Date.now()),
+        }
+      )
+      requeued++
+    } catch {
+      // Job already exists in BullMQ — that's fine
+    }
+  }
+
+  if (requeued > 0) {
+    console.log(`[Worker] Re-enqueued ${requeued} stalled job(s) into BullMQ`)
+  }
 }
 
 /** Queue jobs for a campaign's recipients, starting at scheduled_at, staggered by delay_seconds */
@@ -270,7 +331,7 @@ export async function queueCampaignJobs(campaignId: string) {
     if (!campaigns.length) throw new Error('Campaign not found')
     const campaign = campaigns[0]
     const baseTime = new Date(campaign.scheduled_at).getTime()
-    const delayMs = (campaign.delay_seconds || 30) * 1000
+    const delayMs = (campaign.delay_seconds ?? 30) * 1000
 
     // Get pending recipients (no job yet)
     const { rows: recipients } = await client.query(
@@ -320,8 +381,8 @@ export async function queueCampaignJobs(campaignId: string) {
             body: campaign.body,
             senderName: campaign.sender_name || 'ReachInbox',
             senderEmail: campaign.sender_email,
-            delaySeconds: campaign.delay_seconds || 30,
-            hourlyLimit: campaign.hourly_limit || 40,
+            delaySeconds: campaign.delay_seconds ?? 30,
+            hourlyLimit: campaign.hourly_limit ?? 40,
           },
           {
             jobId: `email_${r.id}`, // Idempotency

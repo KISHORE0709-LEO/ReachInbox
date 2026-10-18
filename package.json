@@ -8,6 +8,7 @@
     "server": "tsx server/index.ts",
     "backend": "tsx backend/index.ts",
     "audit": "tsx scripts/audit-e2e.ts",
+    "test:fixes": "tsx scripts/verify-fixes.ts",
     "build": "next build",
     "start": "next start"
   },

@@ -28,7 +28,7 @@ interface ComposeModalProps {
   onSchedule: (data: {
     subject: string
     body: string
-    recipients: string[]
+    recipients: (string | { email: string; first_name?: string; company?: string })[]
     scheduledAt: string
     delay: number
     limit: number
@@ -41,11 +41,53 @@ interface ComposeModalProps {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function parseInlineEmails(raw: string): RecipientPreview[] {
-  return [...new Set(
-    raw.split(/[\s,;]+/)
-      .map(s => s.trim().toLowerCase())
-      .filter(s => EMAIL_RE.test(s))
-  )].map(email => ({ email }))
+  const lines = raw.split(/[\r\n]+/).map(l => l.trim()).filter(Boolean)
+  const results: RecipientPreview[] = []
+  const seen = new Set<string>()
+
+  for (const line of lines) {
+    // 1. Format: "Alice Smith <alice@example.com>" or "Alice <alice@example.com>"
+    const angleMatch = line.match(/^(.*?)[<]([^\s@]+@[^\s@]+\.[^\s@]+)[>]/)
+    if (angleMatch) {
+      const email = angleMatch[2].toLowerCase().trim()
+      const name = angleMatch[1].trim().replace(/^["']|["']$/g, '')
+      if (EMAIL_RE.test(email) && !seen.has(email)) {
+        seen.add(email)
+        results.push({ email, first_name: name || undefined })
+      }
+      continue
+    }
+
+    // 2. Format: "alice@example.com, Alice, Acme Corp" or "alice@example.com, Alice"
+    if (line.includes(',')) {
+      const parts = line.split(',').map(p => p.trim().replace(/^["']|["']$/g, ''))
+      const emailPart = parts.find(p => EMAIL_RE.test(p))
+      if (emailPart) {
+        const email = emailPart.toLowerCase().trim()
+        const otherParts = parts.filter(p => p !== emailPart)
+        if (!seen.has(email)) {
+          seen.add(email)
+          results.push({
+            email,
+            first_name: otherParts[0] || undefined,
+            company: otherParts[1] || undefined,
+          })
+        }
+        continue
+      }
+    }
+
+    // 3. Fallback: split by whitespace or semicolons
+    const tokens = line.split(/[\s;]+/).map(t => t.trim().toLowerCase()).filter(t => EMAIL_RE.test(t))
+    for (const email of tokens) {
+      if (!seen.has(email)) {
+        seen.add(email)
+        results.push({ email })
+      }
+    }
+  }
+
+  return results
 }
 
 function defaultScheduledAt() {
@@ -168,7 +210,11 @@ export function ComposeModal({ isOpen, onClose, onSchedule }: ComposeModalProps)
       await onSchedule({
         subject: subject.trim(),
         body: body.trim(),
-        recipients: allRecipients.map(r => r.email),
+        recipients: allRecipients.map(r => ({
+          email: r.email,
+          first_name: r.first_name,
+          company: r.company,
+        })),
         scheduledAt: startDate,
         delay,
         limit,

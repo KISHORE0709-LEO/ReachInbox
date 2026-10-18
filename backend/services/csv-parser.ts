@@ -56,12 +56,14 @@ export function parseRecipients(buffer: Buffer, mimeType?: string): ParseResult 
           continue
         }
 
-        const firstNameKey = Object.keys(record).find(
-          (k) => k.toLowerCase().includes('first_name') || k.toLowerCase() === 'name'
-        )
-        const companyKey = Object.keys(record).find(
-          (k) => k.toLowerCase() === 'company' || k.toLowerCase() === 'organization'
-        )
+        const firstNameKey = Object.keys(record).find((k) => {
+          const clean = k.toLowerCase().replace(/[\s_-]/g, '')
+          return clean === 'firstname' || clean === 'name' || clean === 'fullname' || clean === 'recipientname'
+        })
+        const companyKey = Object.keys(record).find((k) => {
+          const clean = k.toLowerCase().replace(/[\s_-]/g, '')
+          return clean === 'company' || clean === 'companyname' || clean === 'organization' || clean === 'org'
+        })
 
         allRows.push({
           email,

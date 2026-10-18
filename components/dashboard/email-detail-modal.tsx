@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react'
-import { X, Clock3, Mail, CheckCircle2, User, Send, Calendar } from 'lucide-react'
+import { X, Clock3 } from 'lucide-react'
 import { EmailItem } from './types'
 
 interface EmailDetailModalProps {
@@ -60,11 +60,19 @@ export function EmailDetailModal({ email, onClose }: EmailDetailModalProps) {
           {/* Metadata Row */}
           <div className="rounded-xl border border-[#edf3ee] bg-[#fbfdfb] p-3 text-xs space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[#708a7f]">Recipient:</span>
+              <span className="text-[#708a7f]">From / Sender:</span>
               <span className="font-semibold text-[#12332a]">{email.recipient}</span>
             </div>
+            {email.recipientsCount !== undefined && (
+              <div className="flex items-center justify-between">
+                <span className="text-[#708a7f]">Recipients:</span>
+                <span className="font-semibold text-[#12332a]">
+                  {email.recipientsCount} address{email.recipientsCount !== 1 ? 'es' : ''}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between">
-              <span className="text-[#708a7f]">Delivery Timing:</span>
+              <span className="text-[#708a7f]">Scheduled At:</span>
               <span className="font-medium text-[#12332a] flex items-center gap-1">
                 <Clock3 className="size-3 text-[#829c91]" />
                 {email.time}
@@ -72,7 +80,11 @@ export function EmailDetailModal({ email, onClose }: EmailDetailModalProps) {
             </div>
             <div className="flex items-center justify-between">
               <span className="text-[#708a7f]">Pacing Rule:</span>
-              <span className="text-[#2e7d5b] font-medium">30s delay · 40/hr limit</span>
+              <span className="text-[#2e7d5b] font-medium">
+                {email.delay != null ? `${email.delay}s` : '30s'} delay
+                {' · '}
+                {email.limit != null ? email.limit : 40}/hr limit
+              </span>
             </div>
           </div>
 

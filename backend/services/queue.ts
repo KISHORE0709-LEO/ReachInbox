@@ -65,8 +65,19 @@ export function startEmailWorker(): Worker<EmailJobData> {
 
   emailWorker = new Worker<EmailJobData>(
     EMAIL_QUEUE_NAME,
-    async (job: Job<EmailJobData>) => {
+    async (job: Job<EmailJobData>, token?: string) => {
       const data = job.data
+      const lockToken = token || (job as any).token
+
+      // 0. Idempotency guard: prevent duplicate processing & duplicate sends
+      const recipientStatus = await query<{ status: string }>(
+        `SELECT status FROM recipients WHERE id = $1`,
+        [data.recipientId]
+      )
+      if (recipientStatus.length && recipientStatus[0].status === 'sent') {
+        console.log(`[BullMQ] Recipient ${data.recipientId} (${data.recipientEmail}) already sent. Skipping duplicate send.`)
+        return { success: true, duplicateSkipped: true }
+      }
 
       // 1. Check campaign status from PostgreSQL
       const campaignRows = await query<{ status: string; subject: string }>(
@@ -81,8 +92,10 @@ export function startEmailWorker(): Worker<EmailJobData> {
       const campaign = campaignRows[0]
       if (campaign.status === 'paused') {
         console.log(`[BullMQ] Campaign ${data.campaignId} is paused. Rescheduling job.`)
-        await job.moveToDelayed(Date.now() + 60000, job.token)
-        throw new DelayedError('Campaign paused – rescheduled 60s')
+        await job.moveToDelayed(Date.now() + 60000, lockToken)
+        const err = new DelayedError('Campaign paused – rescheduled 60s')
+        err.name = 'DelayedError'
+        throw err
       }
 
       // 2. Check per-sender minimum delay
@@ -92,8 +105,10 @@ export function startEmailWorker(): Worker<EmailJobData> {
         console.log(
           `[BullMQ] Delay enforcement: waiting ${delayCheck.waitMs}ms for sender ${data.senderEmail}`
         )
-        await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), job.token)
-        throw new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
+        await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), lockToken)
+        const err = new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
+        err.name = 'DelayedError'
+        throw err
       }
 
       // 3. Check per-sender hourly rate limit
@@ -118,19 +133,26 @@ export function startEmailWorker(): Worker<EmailJobData> {
         ).catch((err) => console.error('[BullMQ] Slack alert failed:', err.message))
 
         // Safely move job to delayed without failing or dropping
-        await job.moveToDelayed(Date.now() + rescheduleMs, job.token)
-        throw new DelayedError(`Rate-limited – rescheduled ${limitCheck.resetInSeconds}s`)
+        await job.moveToDelayed(Date.now() + rescheduleMs, lockToken)
+        const err = new DelayedError(`Rate-limited – rescheduled ${limitCheck.resetInSeconds}s`)
+        err.name = 'DelayedError'
+        throw err
       }
 
-      // 4. Personalize message body
-      let personalizedBody = data.body
-      if (data.firstName) {
-        personalizedBody = personalizedBody.replace(/\{\{\s*first_name\s*\}\}/gi, data.firstName)
+      // 4. Personalize message subject and body safely handling missing fields
+      const personalize = (template: string) => {
+        if (!template) return ''
+        const firstName = (data.firstName || '').trim()
+        const company = (data.company || '').trim()
+        const email = (data.recipientEmail || '').trim()
+        return template
+          .replace(/\{\{\s*(?:first_name|name)\s*\}\}/gi, firstName)
+          .replace(/\{\{\s*company\s*\}\}/gi, company)
+          .replace(/\{\{\s*email\s*\}\}/gi, email)
       }
-      if (data.company) {
-        personalizedBody = personalizedBody.replace(/\{\{\s*company\s*\}\}/gi, data.company)
-      }
-      personalizedBody = personalizedBody.replace(/\{\{\s*email\s*\}\}/gi, data.recipientEmail)
+
+      const personalizedSubject = personalize(data.subject)
+      const personalizedBody = personalize(data.body)
 
       // 5. Send Email via Mailer (Ethereal test SMTP or Production SMTP)
       const fromHeader = data.senderName
@@ -140,7 +162,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
       const result = await sendEmail({
         from: fromHeader,
         to: data.recipientEmail,
-        subject: data.subject,
+        subject: personalizedSubject,
         text: personalizedBody,
       })
 
@@ -195,6 +217,13 @@ export function startEmailWorker(): Worker<EmailJobData> {
           ]
         )
 
+        // Mark email_job as completed in PostgreSQL
+        await query(
+          `UPDATE email_jobs SET status = 'completed', finished_at = NOW()
+           WHERE recipient_id = $1 AND status != 'completed'`,
+          [data.recipientId]
+        ).catch(() => {}) // non-critical
+
         return { success: true, messageId: result.messageId, previewUrl: result.previewUrl }
       } else {
         // Send failed
@@ -214,6 +243,13 @@ export function startEmailWorker(): Worker<EmailJobData> {
 
         // Update Elasticsearch status to 'failed'
         updateRecipientSearchStatus(data.recipientId, 'failed', result.error).catch(() => {})
+
+        // Mark email_job as failed in PostgreSQL
+        await query(
+          `UPDATE email_jobs SET status = 'failed', finished_at = NOW(), error = $1
+           WHERE recipient_id = $2 AND status != 'completed'`,
+          [result.error || 'SMTP delivery failure', data.recipientId]
+        ).catch(() => {}) // non-critical
 
         throw new Error(result.error || 'Email dispatch failed')
       }

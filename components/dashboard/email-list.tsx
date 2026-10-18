@@ -329,10 +329,18 @@ export function EmailList({
                     </p>
                   </div>
 
-                  {/* Timing */}
-                  <div className="flex items-center gap-1.5 text-xs text-[#5c7a6e]">
-                    <Clock3 className="size-3.5 shrink-0 text-[#829c91]" />
-                    <span className="truncate text-[11px]">{email.time}</span>
+                  {/* Timing + Progress */}
+                  <div className="flex flex-col gap-0.5 text-xs text-[#5c7a6e]">
+                    <div className="flex items-center gap-1.5">
+                      <Clock3 className="size-3.5 shrink-0 text-[#829c91]" />
+                      <span className="truncate text-[11px]">{email.time}</span>
+                    </div>
+                    {(email.recipientsCount ?? 0) > 0 && (
+                      <span className="text-[10px] text-[#829c91] pl-5">
+                        {email.sentCount ?? 0}/{email.recipientsCount} sent
+                        {(email.failedCount ?? 0) > 0 && ` · ${email.failedCount} failed`}
+                      </span>
+                    )}
                   </div>
 
                   {/* Status Badge */}

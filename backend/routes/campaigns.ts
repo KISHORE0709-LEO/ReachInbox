@@ -125,14 +125,40 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
     }
   }
 
-  // Validate recipients
-  const emails: string[] = Array.isArray(recipientEmails)
-    ? recipientEmails.map((e: string) => e.trim().toLowerCase()).filter(Boolean)
-    : []
+  // Validate recipients and extract names/companies if provided
+  const rawList = Array.isArray(recipientEmails) ? recipientEmails : []
+  const recipientsList: Array<{ email: string; first_name?: string | null; company?: string | null }> = []
+  const seenEmails = new Set<string>()
 
-  if (!emails.length) {
-    return res.status(400).json({ error: 'At least one recipient email is required' })
+  for (const item of rawList) {
+    let email = ''
+    let firstName: string | null = null
+    let company: string | null = null
+
+    if (typeof item === 'string') {
+      email = item.trim().toLowerCase()
+    } else if (item && typeof item === 'object') {
+      email = (item.email || '').trim().toLowerCase()
+      firstName = (item.first_name || item.firstName || item.name || '').trim() || null
+      company = (item.company || '').trim() || null
+    }
+
+    if (email && email.includes('@') && !seenEmails.has(email)) {
+      seenEmails.add(email)
+      recipientsList.push({ email, first_name: firstName, company })
+    }
   }
+
+  if (!recipientsList.length) {
+    return res.status(400).json({ error: 'At least one valid recipient email is required' })
+  }
+
+  const finalDelay = delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== ''
+    ? Math.max(1, Number(delay_seconds))
+    : 30
+  const finalLimit = hourly_limit !== undefined && hourly_limit !== null && hourly_limit !== ''
+    ? Math.max(1, Number(hourly_limit))
+    : 40
 
   const scheduledAt = scheduled_at ? new Date(scheduled_at) : new Date()
 
@@ -152,16 +178,17 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
         effectiveSenderName || null,
         effectiveSenderEmail,
         scheduledAt,
-        delay_seconds, hourly_limit, emails.length,
+        finalDelay, finalLimit, recipientsList.length,
       ]
     )
     const campaign = campRows[0]
 
-    // Insert recipients
-    for (const email of emails) {
+    // Insert recipients with optional personalization fields
+    for (const r of recipientsList) {
       await client.query(
-        `INSERT INTO recipients (campaign_id, user_uid, email) VALUES ($1,$2,$3)`,
-        [campaign.id, uid, email]
+        `INSERT INTO recipients (campaign_id, user_uid, email, first_name, company)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [campaign.id, uid, r.email, r.first_name || null, r.company || null]
       )
     }
 
@@ -231,6 +258,13 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
   try {
     await client.query('BEGIN')
 
+    const finalDelay = delay_seconds !== undefined && delay_seconds !== null && delay_seconds !== ''
+      ? Math.max(1, Number(delay_seconds))
+      : 30
+    const finalLimit = hourly_limit !== undefined && hourly_limit !== null && hourly_limit !== ''
+      ? Math.max(1, Number(hourly_limit))
+      : 40
+
     const { rows: campRows } = await client.query(
       `INSERT INTO campaigns
          (user_uid, subject, body, sender_name, sender_email, scheduled_at,
@@ -240,7 +274,7 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
       [
         uid, subject, body,
         effectiveSenderName || null, effectiveSenderEmail,
-        scheduledAt, delay_seconds, hourly_limit, parsed.recipients.length,
+        scheduledAt, finalDelay, finalLimit, parsed.recipients.length,
       ]
     )
     const campaign = campRows[0]
@@ -286,7 +320,7 @@ export async function pauseCampaign(req: AuthenticatedRequest, res: Response) {
 
 /** Resume a paused campaign */
 export async function resumeCampaign(req: AuthenticatedRequest, res: Response) {
-  const { id } = req.params
+  const id = String(req.params.id)
   await query(
     `UPDATE campaigns SET status='scheduled', updated_at=NOW()
      WHERE id=$1 AND user_uid=$2`,
