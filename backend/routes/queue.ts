@@ -244,7 +244,7 @@ export async function getQueueJobs(req: AuthenticatedRequest, res: Response) {
       const dbFailed = await query(
         `SELECT j.id, j.run_at, j.finished_at, j.attempts, j.max_attempts, j.error,
                 c.id as campaign_id, c.subject as campaign_subject, c.delay_seconds, c.hourly_limit,
-                r.email as recipient_email, r.first_name as recipient_name, r.error_message
+                r.id as recipient_id, r.email as recipient_email, r.first_name as recipient_name, r.error_message
          FROM recipients r
          JOIN campaigns c ON c.id = r.campaign_id
          LEFT JOIN email_jobs j ON j.recipient_id = r.id
@@ -255,7 +255,7 @@ export async function getQueueJobs(req: AuthenticatedRequest, res: Response) {
         [uid]
       )
       jobs = dbFailed.map((j: any) => ({
-        id: j.id || `failed_${j.recipient_email}`,
+        id: j.recipient_id || j.id || `failed_${j.recipient_email}`,
         recipient_email: j.recipient_email,
         recipient_name: j.recipient_name,
         campaign_id: j.campaign_id,

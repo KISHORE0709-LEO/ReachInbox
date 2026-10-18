@@ -77,7 +77,7 @@ if lastSend then
   end
 end
 
-redis.call('set', KEYS[2], jobId, 'PX', 45000)
+redis.call('set', KEYS[2], jobId, 'PX', 15000)
 return {1, 0}
 `
 
