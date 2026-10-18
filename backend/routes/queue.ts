@@ -83,11 +83,15 @@ export async function searchAll(req: AuthenticatedRequest, res: Response) {
   const uid = req.user!.uid
   const q = ((req.query.q as string) || '').trim()
 
-  if (!q) return res.json({ campaigns: [], recipients: [] })
+  if (!q) return res.json({ source: 'empty', results: [], total: 0 })
 
   try {
-    const results = await searchAllEntities(uid, q)
-    res.json({ results })
+    const searchData = await searchAllEntities(uid, q)
+    res.json({
+      source: searchData.source,
+      results: searchData.hits,
+      total: searchData.total,
+    })
   } catch (err: any) {
     console.error('[Search] Error in search endpoint:', err.message)
     res.status(500).json({ error: 'Search failed' })

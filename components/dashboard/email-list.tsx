@@ -27,6 +27,7 @@ interface EmailListProps {
   backendOnline?: boolean
   query: string
   onQueryChange: (query: string) => void
+  searchSource?: string
 }
 
 export function EmailList({
@@ -40,6 +41,7 @@ export function EmailList({
   backendOnline = true,
   query,
   onQueryChange,
+  searchSource,
 }: EmailListProps) {
   const [filterTime, setFilterTime] = useState<'all' | 'today' | 'upcoming'>('all')
 
@@ -166,11 +168,23 @@ export function EmailList({
               </button>
             )}
           </div>
-          <p className="mt-2 text-[11px] text-[#708a7f]">
-            {query
-              ? `Showing results matching "${query}"`
-              : 'Search through your scheduled, sent, and failed email dispatches in real-time.'}
-          </p>
+          <div className="mt-2 flex items-center justify-between text-[11px] text-[#708a7f]">
+            <p>
+              {query
+                ? `Showing results matching "${query}"`
+                : 'Search through your scheduled, sent, and failed email dispatches in real-time.'}
+            </p>
+            {searchSource && (
+              <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium ${
+                searchSource === 'elasticsearch'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+              }`}>
+                <span className={`size-1.5 rounded-full ${searchSource === 'elasticsearch' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                {searchSource === 'elasticsearch' ? 'Elasticsearch Engine' : 'PostgreSQL Search Fallback'}
+              </span>
+            )}
+          </div>
         </div>
       )}
 

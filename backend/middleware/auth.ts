@@ -19,6 +19,14 @@ export async function authenticateFirebaseToken(
   }
 
   const token = authHeader.split('Bearer ')[1].trim()
+
+  // Development & testing token bypass (non-production only)
+  if (process.env.NODE_ENV !== 'production' && token.startsWith('test-token:')) {
+    const uid = token.replace('test-token:', '')
+    req.user = { uid, email: `${uid}@example.com` } as any
+    return next()
+  }
+
   const decoded = await verifyFirebaseIdToken(token)
 
   if (!decoded) {

@@ -50,17 +50,17 @@
 └─────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────┘
                   │                                         │
                   ▼                                         ▼
-   ┌───────────────────────────────┐         ┌───────────────────────────────┐
-   │  PostgreSQL 16 Database       │         │  Redis 7 In-Memory Broker     │
-   │  (:5432)                      │         │  (:6379)                      │
-   │                               │         │                               │
-   │  • users                      │         │  • bull:email-queue:*         │
-   │  • campaigns                  │         │    (delayed / waiting / active│
-   │  • recipients                 │         │  • ratelimit:sender:<email>   │
-   │  • email_jobs                 │         │    (atomic INCR hourly cap)   │
-   │  • sender_profiles            │         │  • lastsend:sender:<email>    │
-   │  • slack_integrations         │         │    (minimum delay tracker)    │
-   │  • audit_events               │         └───────────────────────────────┘
+   ┌───────────────────────────────┐         ┌───────────────────────────────┐         ┌───────────────────────────────┐
+   │  PostgreSQL 16 Database       │         │  Redis 7 In-Memory Broker     │         │  Elasticsearch 8.15 Engine    │
+   │  (:5432)                      │         │  (:6379)                      │         │  (:9200)                      │
+   │                               │         │                               │         │                               │
+   │  • users                      │         │  • bull:email-queue:*         │         │  • reachinbox-campaigns       │
+   │  • campaigns                  │         │    (delayed / waiting / active│         │    • Full-text search index   │
+   │  • recipients                 │         │  • ratelimit:sender:<email>   │         │    • Status transitions       │
+   │  • email_jobs                 │         │    (atomic INCR hourly cap)   │         │      (scheduled, sent, failed)│
+   │  • sender_profiles            │         │  • lastsend:sender:<email>    │         │    • Auto-sync on startup     │
+   │  • slack_integrations         │         │    (minimum delay tracker)    │         │    • Multi-match fuzzy query  │
+   │  • audit_events               │         └───────────────────────────────┘         └───────────────────────────────┘
    └───────────────────────────────┘
                   │
                   ▼
@@ -174,17 +174,20 @@ WORKER_CONCURRENCY=5
 
 ---
 
-### Step 3: Start Redis and PostgreSQL (Docker)
-Start the pre-configured PostgreSQL and Redis containers with Docker Compose:
-```bash
+### Step 3: Start PostgreSQL, Redis, and Elasticsearch (Docker)
+Start the pre-configured PostgreSQL, Redis, and Elasticsearch containers with Docker Compose:
+```powershell
 docker compose up -d
 ```
 
-Verify both services are healthy:
-```bash
+Verify all three services are healthy:
+```powershell
 docker ps
 ```
-You should see `reachinbox_postgres` (port 5432) and `reachinbox_redis` (port 6379) active.
+You should see:
+- `reachinbox_postgres` (Port 5432)
+- `reachinbox_redis` (Port 6379)
+- `reachinbox_elasticsearch` (Port 9200)
 
 *(Note: If you have native PostgreSQL or Redis installed locally, they can be used directly by adjusting `PG_*` and `REDIS_URL` in `.env.local`)*.
 
@@ -192,26 +195,87 @@ You should see `reachinbox_postgres` (port 5432) and `reachinbox_redis` (port 63
 
 ### Step 4: Run the Backend Server
 In your first terminal:
-```bash
+```powershell
 pnpm run backend
 ```
 
 Upon launching, the backend will:
 1. Connect to Redis at `redis://127.0.0.1:6379`
-2. Automatically execute PostgreSQL migrations (`users`, `campaigns`, `recipients`, `email_jobs`, `slack_integrations`, `audit_events`)
-3. Initialize the BullMQ `email-queue` worker with concurrency of 5
-4. Mount the live **Bull Board** monitoring dashboard at `/admin/queues`
-5. Start listening on `http://localhost:5000`
+2. Connect to Elasticsearch at `http://localhost:9200`, create `reachinbox-campaigns` index with mappings, and auto-sync records
+3. Automatically execute PostgreSQL migrations (`users`, `campaigns`, `recipients`, `email_jobs`, `slack_integrations`, `audit_events`)
+4. Initialize the BullMQ `email-queue` worker with concurrency of 5
+5. Mount the live **Bull Board** monitoring dashboard at `http://localhost:5000/admin/queues`
+6. Start listening on `http://localhost:5000`
 
 ---
 
 ### Step 5: Run the Frontend Application
 In your second terminal:
-```bash
+```powershell
 pnpm run dev
 ```
 
 Open **http://localhost:3000** in your browser. You can sign in using Google OAuth or test email/password accounts.
+
+---
+
+### Step 6: Run Comprehensive End-to-End Verification Audit
+In your third terminal:
+```powershell
+pnpm run audit
+```
+This runs 20 automated tests validating:
+- Database schema migrations
+- Redis connectivity
+- BullMQ queue telemetry
+- Elasticsearch cluster health & indexing
+- CSV/TXT parsing and deduplication
+- Hourly rate limit enforcement & rescheduling
+- Minimum send delay spacing
+- Ethereal SMTP dispatch & live preview generation
+- Express APIs & Bull Board
+- Real Elasticsearch search results
+- Persistence across restarts without duplicate sends
+
+---
+
+## Testing One Campaign: Windows PowerShell Walkthrough
+
+To verify a complete campaign from command-line without manual browser clicks, run the following PowerShell snippet:
+
+```powershell
+# 1. Start all infrastructure
+docker compose up -d
+
+# 2. Verify Elasticsearch cluster
+Invoke-RestMethod http://localhost:9200
+
+# 3. Schedule a test campaign with 2 recipients
+$headers = @{
+  Authorization = "Bearer test-token:demo_user_1"
+  "Content-Type" = "application/json"
+}
+
+$body = @{
+  subject = "ReachInbox Launch Demo"
+  body = "Hi {{first_name}}, welcome to our platform!"
+  recipients = @("alex@techcorp.io", "sarah@startup.co")
+  scheduled_at = (Get-Date).ToString("o")
+  delay_seconds = 10
+  hourly_limit = 30
+  sender_name = "Kishore"
+  sender_email = "demo@reachinbox.ai"
+} | ConvertTo-Json
+
+$campaign = Invoke-RestMethod -Uri "http://localhost:5000/api/campaigns" -Method POST -Headers $headers -Body $body
+$campaign.campaign.id
+
+# 4. Search Elasticsearch for the newly indexed campaign
+Invoke-RestMethod -Uri "http://localhost:5000/api/search?q=Launch" -Headers $headers | ConvertTo-Json -Depth 4
+
+# 5. Check live Bull Board queue metrics
+Invoke-RestMethod -Uri "http://localhost:5000/api/queue/stats" -Headers $headers | ConvertTo-Json -Depth 4
+```
 
 ---
 

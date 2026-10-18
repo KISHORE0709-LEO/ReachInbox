@@ -1,6 +1,9 @@
+import dotenv from 'dotenv'
+dotenv.config({ path: '.env.local' })
+dotenv.config()
+
 import express, { Request, Response } from 'express'
 import cors from 'cors'
-import dotenv from 'dotenv'
 import { runMigrations } from './db/migrate'
 import { startWorker } from './services/worker'
 import { authenticateFirebaseToken } from './middleware/auth'
@@ -29,9 +32,6 @@ import {
   disconnectSlack,
   testSlackNotification,
 } from './routes/slack'
-
-dotenv.config({ path: '.env.local' })
-dotenv.config()
 
 const app = express()
 const PORT = Number(process.env.EXPRESS_PORT) || Number(process.env.PORT) || 5000

@@ -1,65 +1,139 @@
-import { Client } from '@elastic/elasticsearch'
-import { query } from '../db/pool'
 import dotenv from 'dotenv'
-
 dotenv.config({ path: '.env.local' })
 dotenv.config()
 
-const ES_URL = process.env.ELASTICSEARCH_URL
+import { Client } from '@elastic/elasticsearch'
+import { query } from '../db/pool'
+
 const INDEX_NAME = 'reachinbox-campaigns'
 
 let esClient: Client | null = null
 
-if (ES_URL) {
-  try {
-    esClient = new Client({
-      node: ES_URL,
-      auth: process.env.ELASTICSEARCH_API_KEY
-        ? { apiKey: process.env.ELASTICSEARCH_API_KEY }
-        : process.env.ELASTICSEARCH_USERNAME && process.env.ELASTICSEARCH_PASSWORD
-        ? {
-            username: process.env.ELASTICSEARCH_USERNAME,
-            password: process.env.ELASTICSEARCH_PASSWORD,
-          }
-        : undefined,
-    })
-    console.log(`[Search] Elasticsearch client configured for ${ES_URL}`)
-  } catch (err: any) {
-    console.warn('[Search] Failed to initialize Elasticsearch client:', err.message)
-    esClient = null
+export function getEsClient(): Client | null {
+  const url = process.env.ELASTICSEARCH_URL
+  if (!url) return null
+
+  if (!esClient) {
+    try {
+      esClient = new Client({
+        node: url,
+        auth: process.env.ELASTICSEARCH_API_KEY
+          ? { apiKey: process.env.ELASTICSEARCH_API_KEY }
+          : process.env.ELASTICSEARCH_USERNAME && process.env.ELASTICSEARCH_PASSWORD
+          ? {
+              username: process.env.ELASTICSEARCH_USERNAME,
+              password: process.env.ELASTICSEARCH_PASSWORD,
+            }
+          : undefined,
+      })
+      console.log(`[Search] Elasticsearch client connected to ${url}`)
+    } catch (err: any) {
+      console.warn('[Search] Failed to initialize Elasticsearch client:', err.message)
+      esClient = null
+    }
   }
+  return esClient
 }
 
 /**
  * Initialize Elasticsearch index with proper mappings if connected
  */
 export async function initElasticsearch() {
-  if (!esClient) return
+  const client = getEsClient()
+  if (!client) return
 
   try {
-    const exists = await esClient.indices.exists({ index: INDEX_NAME })
+    const exists = await client.indices.exists({ index: INDEX_NAME })
     if (!exists) {
-      await esClient.indices.create({
+      await client.indices.create({
         index: INDEX_NAME,
         mappings: {
           properties: {
             user_uid: { type: 'keyword' },
             campaign_id: { type: 'keyword' },
             recipient_id: { type: 'keyword' },
-            type: { type: 'keyword' }, // 'campaign' | 'recipient'
+            type: { type: 'keyword' },
             subject: { type: 'text' },
             body: { type: 'text' },
             email: { type: 'text', fields: { keyword: { type: 'keyword' } } },
             sender_email: { type: 'keyword' },
             status: { type: 'keyword' },
+            error_message: { type: 'text' },
             created_at: { type: 'date' },
+            updated_at: { type: 'date' },
           },
         },
       })
       console.log(`[Search] Created Elasticsearch index: ${INDEX_NAME}`)
     }
+
+    // Auto-sync any existing database records to Elasticsearch
+    await syncAllToElasticsearch().catch((e) => {
+      console.warn('[Search] Sync on init warning:', e.message)
+    })
   } catch (err: any) {
     console.warn('[Search] Elasticsearch index init warning:', err.message)
+  }
+}
+
+/**
+ * Synchronize all PostgreSQL campaigns & recipients to Elasticsearch
+ */
+export async function syncAllToElasticsearch() {
+  const client = getEsClient()
+  if (!client) return
+
+  try {
+    const campaigns = await query<any>(
+      `SELECT id, user_uid, subject, body, sender_email, status, created_at FROM campaigns`
+    )
+    const recipients = await query<any>(
+      `SELECT r.id, r.campaign_id, r.email, r.status, r.error_message, c.user_uid, c.subject, c.body, r.created_at
+       FROM recipients r
+       JOIN campaigns c ON c.id = r.campaign_id`
+    )
+
+    if (campaigns.length === 0 && recipients.length === 0) return
+
+    const operations: any[] = []
+    for (const c of campaigns) {
+      operations.push({ index: { _index: INDEX_NAME, _id: `camp_${c.id}` } })
+      operations.push({
+        type: 'campaign',
+        campaign_id: c.id,
+        user_uid: c.user_uid,
+        subject: c.subject,
+        body: c.body,
+        sender_email: c.sender_email,
+        status: c.status,
+        created_at: c.created_at || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+    }
+    for (const r of recipients) {
+      operations.push({ index: { _index: INDEX_NAME, _id: `rec_${r.id}` } })
+      operations.push({
+        type: 'recipient',
+        recipient_id: r.id,
+        campaign_id: r.campaign_id,
+        user_uid: r.user_uid,
+        subject: r.subject,
+        body: r.body,
+        email: r.email,
+        status: r.status,
+        error_message: r.error_message || undefined,
+        created_at: r.created_at || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+    }
+
+    if (operations.length > 0) {
+      await client.bulk({ operations })
+      await client.indices.refresh({ index: INDEX_NAME })
+      console.log(`[Search] Synchronized ${campaigns.length} campaigns and ${recipients.length} recipients to Elasticsearch.`)
+    }
+  } catch (err: any) {
+    console.warn('[Search] Bulk sync to Elasticsearch warning:', err.message)
   }
 }
 
@@ -82,10 +156,11 @@ export async function indexCampaign(
     status: string
   }>
 ) {
-  if (!esClient) return
+  const client = getEsClient()
+  if (!client) return
 
   try {
-    await esClient.index({
+    await client.index({
       index: INDEX_NAME,
       id: `camp_${campaign.id}`,
       document: {
@@ -97,6 +172,7 @@ export async function indexCampaign(
         sender_email: campaign.sender_email,
         status: campaign.status,
         created_at: campaign.created_at || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
       },
     })
 
@@ -109,15 +185,65 @@ export async function indexCampaign(
           recipient_id: r.id,
           user_uid: campaign.user_uid,
           subject: campaign.subject,
+          body: campaign.body,
           email: r.email,
           status: r.status,
           created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
         },
       ])
-      await esClient.bulk({ operations })
+      await client.bulk({ operations })
     }
+    await client.indices.refresh({ index: INDEX_NAME })
   } catch (err: any) {
     console.warn('[Search] Failed to index to Elasticsearch:', err.message)
+  }
+}
+
+/**
+ * Update recipient delivery status (scheduled -> sent / failed) in Elasticsearch
+ */
+export async function updateRecipientSearchStatus(recipientId: string, status: string, errorMessage?: string) {
+  const client = getEsClient()
+  if (!client) return
+
+  try {
+    await client.update({
+      index: INDEX_NAME,
+      id: `rec_${recipientId}`,
+      doc: {
+        status,
+        ...(errorMessage ? { error_message: errorMessage } : {}),
+        updated_at: new Date().toISOString(),
+      },
+      doc_as_upsert: true,
+    })
+    await client.indices.refresh({ index: INDEX_NAME })
+  } catch (err: any) {
+    console.warn('[Search] Failed to update recipient status in Elasticsearch:', err.message)
+  }
+}
+
+/**
+ * Update campaign status in Elasticsearch
+ */
+export async function updateCampaignSearchStatus(campaignId: string, status: string) {
+  const client = getEsClient()
+  if (!client) return
+
+  try {
+    await client.update({
+      index: INDEX_NAME,
+      id: `camp_${campaignId}`,
+      doc: {
+        status,
+        updated_at: new Date().toISOString(),
+      },
+      doc_as_upsert: true,
+    })
+    await client.indices.refresh({ index: INDEX_NAME })
+  } catch (err: any) {
+    console.warn('[Search] Failed to update campaign status in Elasticsearch:', err.message)
   }
 }
 
@@ -127,12 +253,16 @@ export async function indexCampaign(
  */
 export async function searchAllEntities(userUid: string, q: string) {
   const searchTerm = q.trim()
-  if (!searchTerm) return []
+  if (!searchTerm) {
+    return { source: 'empty', hits: [], total: 0 }
+  }
+
+  const client = getEsClient()
 
   // Try Elasticsearch first if available
-  if (esClient) {
+  if (client) {
     try {
-      const result = await esClient.search({
+      const result = await client.search({
         index: INDEX_NAME,
         query: {
           bool: {
@@ -151,13 +281,30 @@ export async function searchAllEntities(userUid: string, q: string) {
         size: 50,
       })
 
-      const hits = result.hits.hits.map((h: any) => ({
-        ...h._source,
-        score: h._score,
-      }))
+      const hits = result.hits.hits.map((h: any) => {
+        const src: any = h._source
+        return {
+          id: src.recipient_id || src.campaign_id,
+          type: src.type,
+          campaign_id: src.campaign_id,
+          recipient_id: src.recipient_id,
+          email: src.email || src.sender_email || 'Outreach Campaign',
+          recipient: src.email || 'Outreach Campaign',
+          subject: src.subject,
+          preview: src.body ? src.body.slice(0, 120) : '',
+          body: src.body,
+          status: src.status,
+          time: src.created_at,
+          score: h._score,
+        }
+      })
 
       if (hits.length > 0) {
-        return hits
+        return {
+          source: 'elasticsearch',
+          hits,
+          total: hits.length,
+        }
       }
     } catch (err: any) {
       console.warn('[Search] Elasticsearch search failed, using DB fallback:', err.message)
@@ -166,7 +313,7 @@ export async function searchAllEntities(userUid: string, q: string) {
 
   // Robust PostgreSQL Fallback
   const pattern = `%${searchTerm}%`
-  const rows = await query(
+  const rows = await query<any>(
     `SELECT
        c.id AS campaign_id,
        c.subject,
@@ -196,5 +343,25 @@ export async function searchAllEntities(userUid: string, q: string) {
     [userUid, pattern]
   )
 
-  return rows
+  const hits = rows.map((r: any) => ({
+    id: r.campaign_id,
+    type: 'campaign',
+    campaign_id: r.campaign_id,
+    recipient_id: null,
+    email: r.sender_email || 'Campaign',
+    recipient: r.sender_email || 'Campaign',
+    subject: r.subject,
+    preview: r.body ? r.body.slice(0, 120) : '',
+    body: r.body,
+    status: r.campaign_status,
+    time: r.created_at,
+    score: 1.0,
+    matched_recipients: r.matched_recipients,
+  }))
+
+  return {
+    source: 'postgres',
+    hits,
+    total: hits.length,
+  }
 }

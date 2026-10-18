@@ -1,4 +1,4 @@
-import { Queue, Worker, Job } from 'bullmq'
+import { Queue, Worker, Job, DelayedError } from 'bullmq'
 import { createBullBoard } from '@bull-board/api'
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter'
 import { ExpressAdapter } from '@bull-board/express'
@@ -6,6 +6,7 @@ import { redis, checkAndIncrementHourlyLimit, checkAndEnforceDelay } from './red
 import { pool, query } from '../db/pool'
 import { sendEmail } from './mailer'
 import { sendRateLimitExceededAlert } from './slack'
+import { updateRecipientSearchStatus, updateCampaignSearchStatus } from './search'
 
 export const EMAIL_QUEUE_NAME = 'email-queue'
 
@@ -81,7 +82,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
       if (campaign.status === 'paused') {
         console.log(`[BullMQ] Campaign ${data.campaignId} is paused. Rescheduling job.`)
         await job.moveToDelayed(Date.now() + 60000, job.token)
-        return { paused: true }
+        throw new DelayedError('Campaign paused – rescheduled 60s')
       }
 
       // 2. Check per-sender minimum delay
@@ -92,7 +93,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
           `[BullMQ] Delay enforcement: waiting ${delayCheck.waitMs}ms for sender ${data.senderEmail}`
         )
         await job.moveToDelayed(Date.now() + Math.max(delayCheck.waitMs, 1000), job.token)
-        return { delayed: true, waitMs: delayCheck.waitMs }
+        throw new DelayedError(`Min-delay not met – rescheduled ${delayCheck.waitMs}ms`)
       }
 
       // 3. Check per-sender hourly rate limit
@@ -118,7 +119,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
 
         // Safely move job to delayed without failing or dropping
         await job.moveToDelayed(Date.now() + rescheduleMs, job.token)
-        return { rateLimited: true, rescheduledInSeconds: limitCheck.resetInSeconds }
+        throw new DelayedError(`Rate-limited – rescheduled ${limitCheck.resetInSeconds}s`)
       }
 
       // 4. Personalize message body
@@ -159,6 +160,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
           [data.campaignId]
         )
 
+        // Update Elasticsearch status to 'sent'
+        updateRecipientSearchStatus(data.recipientId, 'sent').catch(() => {})
+
         // Check if campaign is now complete
         const stats = await query<{
           total_recipients: number
@@ -173,6 +177,7 @@ export function startEmailWorker(): Worker<EmailJobData> {
             `UPDATE campaigns SET status = 'completed', updated_at = NOW() WHERE id = $1`,
             [data.campaignId]
           )
+          updateCampaignSearchStatus(data.campaignId, 'completed').catch(() => {})
         }
 
         // Audit event
@@ -206,6 +211,9 @@ export function startEmailWorker(): Worker<EmailJobData> {
            WHERE id = $1`,
           [data.campaignId]
         )
+
+        // Update Elasticsearch status to 'failed'
+        updateRecipientSearchStatus(data.recipientId, 'failed', result.error).catch(() => {})
 
         throw new Error(result.error || 'Email dispatch failed')
       }

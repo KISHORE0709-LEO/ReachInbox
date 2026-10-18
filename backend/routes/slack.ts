@@ -1,3 +1,7 @@
+import dotenv from 'dotenv'
+dotenv.config({ path: '.env.local' })
+dotenv.config()
+
 import { Request, Response } from 'express'
 import {
   getSlackIntegration,
@@ -7,10 +11,14 @@ import {
 } from '../services/slack'
 import { query } from '../db/pool'
 
-const SLACK_CLIENT_ID = process.env.SLACK_CLIENT_ID
-const SLACK_CLIENT_SECRET = process.env.SLACK_CLIENT_SECRET
-const SLACK_REDIRECT_URI =
-  process.env.SLACK_REDIRECT_URI || 'http://localhost:5000/api/slack/callback'
+export function getSlackConfig() {
+  return {
+    clientId: process.env.SLACK_CLIENT_ID,
+    clientSecret: process.env.SLACK_CLIENT_SECRET,
+    redirectUri:
+      process.env.SLACK_REDIRECT_URI || 'http://localhost:5000/api/slack/callback',
+  }
+}
 
 /**
  * GET /api/slack/status
@@ -23,11 +31,14 @@ export async function getSlackStatus(req: Request, res: Response) {
     return
   }
 
+  const { clientId, clientSecret } = getSlackConfig()
+  const isConfigured = Boolean(clientId && clientSecret)
+
   const integration = await getSlackIntegration(uid)
   if (!integration) {
     res.json({
       connected: false,
-      configured: Boolean(SLACK_CLIENT_ID && SLACK_CLIENT_SECRET),
+      configured: isConfigured,
     })
     return
   }
@@ -37,7 +48,7 @@ export async function getSlackStatus(req: Request, res: Response) {
     teamName: integration.team_name,
     channelName: integration.channel_name,
     connectedAt: integration.created_at,
-    configured: Boolean(SLACK_CLIENT_ID && SLACK_CLIENT_SECRET),
+    configured: isConfigured,
   })
 }
 
@@ -52,7 +63,9 @@ export async function getSlackOAuthUrl(req: Request, res: Response) {
     return
   }
 
-  if (!SLACK_CLIENT_ID) {
+  const { clientId, redirectUri } = getSlackConfig()
+
+  if (!clientId) {
     res.status(400).json({
       error: 'Slack is not configured. Please set SLACK_CLIENT_ID in your environment variables.',
     })
@@ -62,9 +75,9 @@ export async function getSlackOAuthUrl(req: Request, res: Response) {
   const scopes = 'chat:write,channels:read,incoming-webhook'
   const state = Buffer.from(JSON.stringify({ uid, ts: Date.now() })).toString('base64')
 
-  const url = `https://slack.com/oauth/v2/authorize?client_id=${SLACK_CLIENT_ID}&scope=${encodeURIComponent(
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${clientId}&scope=${encodeURIComponent(
     scopes
-  )}&redirect_uri=${encodeURIComponent(SLACK_REDIRECT_URI)}&state=${encodeURIComponent(
+  )}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(
     state
   )}`
 
@@ -93,15 +106,17 @@ export async function handleSlackOAuthCallback(req: Request, res: Response) {
     return
   }
 
+  const { clientId, clientSecret, redirectUri } = getSlackConfig()
+
   try {
     const tokenRes = await fetch('https://slack.com/api/oauth.v2.access', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: SLACK_CLIENT_ID || '',
-        client_secret: SLACK_CLIENT_SECRET || '',
+        client_id: clientId || '',
+        client_secret: clientSecret || '',
         code,
-        redirect_uri: SLACK_REDIRECT_URI,
+        redirect_uri: redirectUri,
       }),
     })
 

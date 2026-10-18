@@ -167,8 +167,8 @@ export async function createCampaign(req: AuthenticatedRequest, res: Response) {
 
     await client.query('COMMIT')
 
-    // Queue jobs (async — don't await in request cycle)
-    queueCampaignJobs(campaign.id).catch(console.error)
+    // Queue jobs in BullMQ & PostgreSQL, and index in Elasticsearch
+    await queueCampaignJobs(campaign.id).catch(console.error)
 
     res.status(201).json({ campaign })
   } catch (err: any) {
@@ -254,7 +254,7 @@ export async function createCampaignWithCSV(req: AuthenticatedRequest, res: Resp
     }
 
     await client.query('COMMIT')
-    queueCampaignJobs(campaign.id).catch(console.error)
+    await queueCampaignJobs(campaign.id).catch(console.error)
 
     res.status(201).json({
       campaign,

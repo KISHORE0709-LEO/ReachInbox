@@ -30,9 +30,9 @@ function backendCampaignToEmailItem(c: any): EmailItem {
     body: c.body,
     time: c.scheduled_at
       ? new Date(c.scheduled_at).toLocaleString([], {
-          month: 'short', day: 'numeric',
-          hour: '2-digit', minute: '2-digit',
-        })
+        month: 'short', day: 'numeric',
+        hour: '2-digit', minute: '2-digit',
+      })
       : 'Pending',
     status: mapBackendStatus(c.status),
     recipientsCount: c.total_recipients || 0,
@@ -63,6 +63,8 @@ function DashboardContent() {
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [backendOnline, setBackendOnline] = useState(false)
+  const [searchResults, setSearchResults] = useState<{ source: string; items: EmailItem[] } | null>(null)
+  const [isSearching, setIsSearching] = useState(false)
 
   // Backend verification state
   const [backendStatus, setBackendStatus] = useState<BackendStatus>({ verified: false })
